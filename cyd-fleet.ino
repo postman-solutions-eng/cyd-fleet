@@ -14,7 +14,7 @@
 
 enum Mood { M_NODATA, M_DEAD, M_SICK, M_ASLEEP, M_NEEDY, M_FINE };
 enum Mode { GRID, DETAIL, GAME };
-enum AnimKind { A_NONE, A_FEED, A_CLEAN, A_HEAL, A_WAKE };
+enum AnimKind { A_NONE, A_FEED, A_CLEAN, A_HEAL, A_WAKE, A_SCOLD };
 
 static const char* BROKER_HOST = "52.8.116.28";
 static const int   BROKER_PORT = 9094;
@@ -439,23 +439,25 @@ static void bigHeart(int x, int y, uint16_t c) {                   // directly o
 
 // The five care buttons of the detail view. A sleeping pet refuses everything except the lights, so only "wake" is live then.
 struct CareBtn { const char* label; const char* action; uint16_t colour; };
-static const CareBtn CARE[5] = {
+static const int CARE_N = 6;
+static const CareBtn CARE[CARE_N] = {
   { "feed",  "feed",      RGB(255, 196, 120) },
   { "play",  "play",      RGB(255, 170, 200) },   // opens the game
   { "clean", "clean",     RGB(160, 215, 250) },
   { "heal",  "medicine",  RGB(170, 235, 190) },
-  { "wake",  "lights_on", RGB(255, 235, 120) } };
+  { "wake",  "lights_on", RGB(255, 235, 120) },
+  { "scold", "scold",     RGB(255, 150, 140) } };
 static const int CARE_Y = 180, CARE_H = 28;
 static void careButtons(const Pet& p) {
   bool live = p.have && !p.dead;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < CARE_N; i++) {
     bool usable = live && (i == 4 || !p.asleep);
-    int x = 4 + i * 63;
+    int x = 3 + i * 53;
     uint16_t c = usable ? CARE[i].colour : RGB(225, 225, 230);
-    tft.fillRoundRect(x, CARE_Y, 59, CARE_H, 10, c);
-    tft.drawRoundRect(x, CARE_Y, 59, CARE_H, 10, (i == 4 && p.asleep) ? PINK : INK);
+    tft.fillRoundRect(x, CARE_Y, 50, CARE_H, 9, c);
+    tft.drawRoundRect(x, CARE_Y, 50, CARE_H, 9, (i == 4 && p.asleep) ? PINK : INK);
     tft.setTextColor(usable ? INK : RGB(150, 150, 160), c); tft.setTextDatum(MC_DATUM);
-    tft.drawString(CARE[i].label, x + 29, CARE_Y + CARE_H / 2, 2);
+    tft.drawString(CARE[i].label, x + 25, CARE_Y + CARE_H / 2, 2);
   }
 }
 
@@ -545,6 +547,7 @@ static void animPet(Pet& p, float t, uint32_t now) {
     case A_CLEAN: if (t > 0.45f) p.poop = 0; break;
     case A_HEAL:  if (t > 0.5f) p.sick = false; break;
     case A_WAKE:  if (t > 0.25f) p.asleep = false; break;
+    case A_SCOLD: p.asleep = false; p.hunger = max(p.hunger, 2); if (t > 0.2f) p.happiness = min(p.happiness, 1); break;
     default: break;
   }
 }
@@ -586,6 +589,23 @@ static void animFront(TFT_eSprite& s, float t, uint32_t now) {       // drawn on
     case A_WAKE:
       s.fillRect(84, 6, 5, 14, PINK); s.fillRect(84, 24, 5, 5, PINK);   // a surprised "!"
       break;
+    case A_SCOLD: {
+      uint16_t red = RGB(235, 60, 60);
+      int pulse = (now / 110) & 1;                                       // an angry mark that throbs
+      for (int k = 0; k < 4; k++) {
+        int dx = (k & 1) ? 7 + pulse : -7 - pulse, dy = (k & 2) ? 7 + pulse : -7 - pulse;
+        s.drawLine(90, 20, 90 + dx, 20 + dy, red); s.drawLine(91, 20, 91 + dx, 20 + dy, red);
+        s.drawLine(90 + dx / 2, 20, 90 + dx / 2, 20 + dy, red);
+      }
+      for (int sgn = -1; sgn <= 1; sgn += 2) {                           // stern eyebrows, slanting inwards
+        int ex = 55 + sgn * 15;
+        s.drawLine(ex - sgn * 9, 40, ex + sgn * 7, 47, INK); s.drawLine(ex - sgn * 9, 41, ex + sgn * 7, 48, INK);
+      }
+      if (t > 0.5f) {                                                    // then a tear rolls down
+        float u = (t - 0.5f) / 0.5f; int ty = 56 + (int)(u * 30);
+        s.fillCircle(40, ty, 2, RGB(120, 190, 255)); s.fillTriangle(38, ty, 42, ty, 40, ty - 5, RGB(120, 190, 255));
+      }
+      break; }
     default: break;
   }
 }
@@ -598,7 +618,8 @@ static void drawDetailFace(int frame) {
   if (anim) { animPet(p, t, now); frame = (now / 150) & 3; }
   faceSpr.fillSprite(moodBg(moodOf(p)));
   if (anim) animBack(faceSpr, t, now);
-  drawPet(faceSpr, 55, 56, 38, p, sel, frame);
+  int shake = (anim && animKind == A_SCOLD && t < 0.5f) ? (((now / 60) & 1) ? 4 : -4) : 0;
+  drawPet(faceSpr, 55 + shake, 56, 38, p, sel, frame);
   if (anim) animFront(faceSpr, t, now);
   faceSpr.pushSprite(10, 54);
 }
@@ -708,7 +729,7 @@ static void careTapped(int i) {
   if (!p.have || p.dead || p.id[0] == 0) { setToast("nobody to care for"); return; }
   if (p.asleep && i != 4) { setToast("asleep - tap wake first"); return; }
   if (i == 1) { gameStart(); return; }               // play is a game: the result decides what gets sent
-  if (queueCare(CARE[i].action, "")) startAnim(i == 0 ? A_FEED : (i == 2 ? A_CLEAN : (i == 3 ? A_HEAL : A_WAKE)));
+  if (queueCare(CARE[i].action, "")) startAnim(i == 0 ? A_FEED : (i == 2 ? A_CLEAN : (i == 3 ? A_HEAL : (i == 4 ? A_WAKE : A_SCOLD))));
 }
 
 static bool touchDown = false;
@@ -729,7 +750,7 @@ static void handleTouch() {
       else if (x > 212) { sel = (sel + 1) % PETS; needFull = true; }
       else { mode = GRID; needFull = true; }
     } else if (y >= CARE_Y - 4 && y < 210) {
-      careTapped(constrain((x - 2) / 63, 0, 4));
+      careTapped(constrain((x - 3) / 53, 0, CARE_N - 1));
     }
   }
   touchDown = down;

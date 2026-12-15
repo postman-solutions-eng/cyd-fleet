@@ -9,7 +9,9 @@ The sixteen Tamagotchis of the [Carebert](https://github.com/postman-solutions-e
 - **Look:** every pet is a pastel blob with its own colour and ears and a face that follows its mood. Pets blink and bob,
   sleepers get drifting "z"s, sick ones turn green, dead ones become ghosts. Happiness is four hearts, hunger four cookies.
 - **Details:** touch a tile to see that pet's full status card. `<` and `>` move to the neighbouring pet, `back` returns to the grid.
-- **Care:** the detail view has **feed**, **clean**, **heal** (medicine) and **wake** (`lights_on`, the emergency wake-up).
+- **Care:** the detail view has **feed**, **clean**, **heal** (medicine), **wake** (`lights_on`, the emergency wake-up) and **scold**.
+  Each action has a little animation. A scold only earns discipline when the pet cries for attention without a real need;
+  otherwise it costs the pet a heart, so use it with care.
   Each tap sends the same care message Carebert sends: the key is the pet id, the partition is its slot, the author is `CYD`.
   A sleeping pet refuses everything except the lights, so only **wake** is active for it.
 - **Play:** a mini-game. Twelve sparkles pop up and shrink away; catch 4 or more and a `play` is sent, catch 9 or more and a
