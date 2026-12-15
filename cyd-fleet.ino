@@ -14,6 +14,7 @@
 
 enum Mood { M_NODATA, M_DEAD, M_SICK, M_ASLEEP, M_NEEDY, M_FINE };
 enum Mode { GRID, DETAIL, GAME };
+enum AnimKind { A_NONE, A_FEED, A_CLEAN, A_HEAL, A_WAKE };
 
 static const char* BROKER_HOST = "52.8.116.28";
 static const int   BROKER_PORT = 9094;
@@ -132,6 +133,7 @@ static bool syncClock() {
   setStatus("clock...");
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   for (int i = 0; i < 40 && time(nullptr) < 1700000000; i++) vTaskDelay(250 / portTICK_PERIOD_MS);
+  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1); tzset();     // local time for the display (Vienna); the care messages use UTC
   return time(nullptr) > 1700000000;
 }
 static void pollOnce() {
@@ -457,6 +459,32 @@ static void careButtons(const Pet& p) {
   }
 }
 
+
+static time_t epochFromIso(const char* iso) {                       // "2026-12-15T16:04:02.016Z" (UTC) -> epoch seconds
+  int Y, M, D, h, m, sec;
+  if (!iso || sscanf(iso, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &m, &sec) != 6) return 0;
+  Y -= M <= 2; int era = (Y >= 0 ? Y : Y - 399) / 400; unsigned yoe = Y - era * 400;
+  unsigned doy = (153 * (M + (M > 2 ? -3 : 9)) + 2) / 5 + D - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = (long)era * 146097 + (long)doe - 719468;
+  return (time_t)(days * 86400L + h * 3600L + m * 60L + sec);
+}
+static void drawUpdatedLine(const Pet& p, uint16_t bg) {
+  tft.fillRect(130, 160, 190, 12, bg);
+  if (!p.have || !p.at[0]) return;
+  time_t ev = epochFromIso(p.at), now = time(nullptr);
+  char t[48] = "";
+  if (ev > 0 && now > 1700000000) {
+    struct tm lt; localtime_r(&ev, &lt);
+    long d = (long)(now - ev); if (d < 0) d = 0;
+    char ago[20];
+    if (d < 90) snprintf(ago, sizeof ago, "just now");
+    else if (d < 5400) snprintf(ago, sizeof ago, "%ld min ago", (d + 30) / 60);
+    else snprintf(ago, sizeof ago, "%ld h ago", (d + 1800) / 3600);
+    snprintf(t, sizeof t, "updated %02d:%02d  (%s)", lt.tm_hour, lt.tm_min, ago);
+  } else snprintf(t, sizeof t, "updated %.8s UTC", p.at + 11);
+  tft.setTextColor(INK, bg); tft.setTextDatum(TL_DATUM); tft.drawString(t, 134, 162, 1);
+}
+
 static uint32_t drawnToastVer = 0;
 static void drawDetailStatic() {
   Pet p; char toast[48]; bool toastOn;
@@ -490,18 +518,88 @@ static void drawDetailStatic() {
       tft.drawString("new egg in a while.", 134, 116, 1);
       if (toastOn) pill(134, 142, toast, RGB(255, 255, 255));
     }
-    char hms[10] = ""; if (strlen(p.at) >= 19) { memcpy(hms, p.at + 11, 8); hms[8] = 0; }
-    snprintf(t, sizeof t, "discipline %d  weight %d  poop %d  age %ld  %s UTC", p.discipline, p.weight, p.poop, p.ageTicks, hms);
-    tft.setTextColor(INK, bg); tft.drawString(t, 6, 166, 1);
+    snprintf(t, sizeof t, "discipline %d   weight %d   poop %d   age %ld", p.discipline, p.weight, p.poop, p.ageTicks);
+    tft.setTextColor(INK, bg); tft.setTextDatum(TL_DATUM); tft.drawString(t, 6, 172, 1);   // below the face sprite (it ends at y=172)
+    drawUpdatedLine(p, bg);
   }
   careButtons(p);
   navButton(8, 90, 0); navButton(115, 90, 1); navButton(222, 90, 2);
   drawnVer[sel] = p.ver;
 }
+// --- action animations: played on the pet's face for a moment after feed, clean, heal and wake ---------------------------------
+static AnimKind animKind = A_NONE;
+static uint32_t animStart = 0;
+static const uint32_t ANIM_MS = 1900;
+static void startAnim(AnimKind k) { animKind = k; animStart = millis(); }
+static bool animRunning() { return animKind != A_NONE && (int32_t)(millis() - animStart) < (int32_t)ANIM_MS; }
+
+static void star(TFT_eSprite& s, int x, int y, int r, uint16_t c) {
+  int w = max(1, r / 4);
+  s.fillTriangle(x, y - r, x - w, y, x + w, y, c); s.fillTriangle(x, y + r, x - w, y, x + w, y, c);
+  s.fillTriangle(x - r, y, x, y - w, x, y + w, c); s.fillTriangle(x + r, y, x, y - w, x, y + w, c);
+}
+// What the pet itself looks like during the animation: it reacts a moment before Kafka confirms.
+static void animPet(Pet& p, float t, uint32_t now) {
+  switch (animKind) {
+    case A_FEED:  p.asleep = false; if (t < 0.45f) p.hunger = 1; else { p.happiness = max(p.happiness, 3); p.hunger = ((now / 130) & 1) ? 1 : 3; } break;
+    case A_CLEAN: if (t > 0.45f) p.poop = 0; break;
+    case A_HEAL:  if (t > 0.5f) p.sick = false; break;
+    case A_WAKE:  if (t > 0.25f) p.asleep = false; break;
+    default: break;
+  }
+}
+static void animBack(TFT_eSprite& s, float t, uint32_t now) {        // drawn behind the pet
+  if (animKind != A_WAKE) return;
+  float k = sinf(t * 3.14159f);
+  for (int i = 0; i < 12; i++) {
+    float ang = (i * 30 + t * 70) * 0.0174533f;
+    int r0 = 44, r1 = 44 + (int)(16 * k);
+    s.drawLine(55 + (int)(cosf(ang) * r0), 58 + (int)(sinf(ang) * r0), 55 + (int)(cosf(ang) * r1), 58 + (int)(sinf(ang) * r1), RGB(255, 225, 90));
+  }
+  s.drawCircle(55, 58, 40 + (int)(t * 16), RGB(255, 235, 150));
+}
+static void animFront(TFT_eSprite& s, float t, uint32_t now) {       // drawn on top of the pet
+  switch (animKind) {
+    case A_FEED:
+      if (t < 0.45f) {                                                  // a cookie flies into the mouth
+        float k = t / 0.45f; int x = 100 - (int)(45 * k), y = 10 + (int)(62 * k);
+        s.fillCircle(x, y, 8, COOKIE); s.fillCircle(x - 3, y - 2, 1, RGB(110, 60, 30)); s.fillCircle(x + 2, y + 3, 1, RGB(110, 60, 30)); s.fillCircle(x + 3, y - 3, 1, RGB(110, 60, 30));
+      } else {                                                          // crumbs fall, hearts rise
+        float u = (t - 0.45f) / 0.55f;
+        for (int i = 0; i < 5; i++) s.fillCircle(42 + i * 7, 80 + (int)(u * (26 + i * 4)), 1 + (i & 1), COOKIE);
+        for (int i = 0; i < 2; i++) heart(s, 24 + i * 62, 40 - (int)(u * 30) - i * 6, 3, PINK);
+      }
+      break;
+    case A_CLEAN:
+      for (int i = 0; i < 9; i++) {                                     // bubbles rising
+        int y = 116 - (int)(fmodf(t * 1.4f + i * 0.11f, 1.0f) * 120), x = 12 + i * 11 + ((i & 1) ? 3 : -3), r = 3 + (i % 3) * 2;
+        s.drawCircle(x, y, r, RGB(205, 238, 255)); s.drawPixel(x - r / 2, y - r / 2, WHITE);
+      }
+      for (int i = 0; i < 3; i++) star(s, i == 0 ? 20 : (i == 1 ? 92 : 84), i == 0 ? 30 : (i == 1 ? 36 : 88), 3 + (int)((now / 90 + i) % 4), WHITE);
+      break;
+    case A_HEAL: {
+      int pr = 13 + (int)((now / 120) % 3);
+      s.fillCircle(88, 22, pr, RGB(120, 220, 150)); s.fillRect(88 - 2, 22 - pr / 2, 5, pr + 1, WHITE); s.fillRect(88 - pr / 2, 22 - 2, pr + 1, 5, WHITE);
+      for (int i = 0; i < 3; i++) heart(s, 24 + i * 30, 112 - (int)(fmodf(t * 1.2f + i * 0.3f, 1.0f) * 80), 3, PINK);
+      if (t > 0.5f) for (int i = 0; i < 4; i++) star(s, 20 + i * 24, 20 + ((i & 1) ? 18 : 0), 3 + (int)((now / 100 + i) % 3), RGB(190, 255, 200));
+      break; }
+    case A_WAKE:
+      s.fillRect(84, 6, 5, 14, PINK); s.fillRect(84, 24, 5, 5, PINK);   // a surprised "!"
+      break;
+    default: break;
+  }
+}
+
 static void drawDetailFace(int frame) {
   Pet p; xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[sel]; xSemaphoreGive(lockPets);
+  uint32_t now = millis();
+  bool anim = animRunning();
+  float t = anim ? (float)(now - animStart) / ANIM_MS : 0;
+  if (anim) { animPet(p, t, now); frame = (now / 150) & 3; }
   faceSpr.fillSprite(moodBg(moodOf(p)));
+  if (anim) animBack(faceSpr, t, now);
   drawPet(faceSpr, 55, 56, 38, p, sel, frame);
+  if (anim) animFront(faceSpr, t, now);
   faceSpr.pushSprite(10, 54);
 }
 
@@ -610,7 +708,7 @@ static void careTapped(int i) {
   if (!p.have || p.dead || p.id[0] == 0) { setToast("nobody to care for"); return; }
   if (p.asleep && i != 4) { setToast("asleep - tap wake first"); return; }
   if (i == 1) { gameStart(); return; }               // play is a game: the result decides what gets sent
-  queueCare(CARE[i].action, "");
+  if (queueCare(CARE[i].action, "")) startAnim(i == 0 ? A_FEED : (i == 2 ? A_CLEAN : (i == 3 ? A_HEAL : A_WAKE)));
 }
 
 static bool touchDown = false;
@@ -669,7 +767,11 @@ void loop() {
     bool toastChanged = tv != drawnToastVer || (toastWasOn && !on);
     toastWasOn = on;
     if (needFull || toastChanged || v != drawnVer[sel]) { needFull = false; drawDetailStatic(); fc = true; }
-    if (fc) drawDetailFace(frame);
+    static uint32_t lastAnimTick = 0; uint32_t at = millis() / 70;
+    if (animKind != A_NONE && !animRunning()) { animKind = A_NONE; fc = true; }   // one clean frame when it ends
+    if (fc || (animRunning() && at != lastAnimTick)) { drawDetailFace(frame); lastAnimTick = at; }
+    static uint32_t lastAgo = 0;
+    if (millis() - lastAgo > 10000) { lastAgo = millis(); Pet q; xSemaphoreTake(lockPets, portMAX_DELAY); q = pets[sel]; xSemaphoreGive(lockPets); drawUpdatedLine(q, moodBg(moodOf(q))); }
   }
   delay(20);
 }
