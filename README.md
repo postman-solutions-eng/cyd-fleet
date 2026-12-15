@@ -6,14 +6,21 @@ The sixteen Tamagotchis of the [Carebert](https://github.com/postman-solutions-e
 
 - **Grid:** one tile per pet (slot 0 to 15), coloured by state (fine, asleep, hungry or sad, sick, dead), with a
   hunger and a happiness bar.
-- **Details:** touch a tile to see that pet's full status card. `<` and `>` move to the neighbouring pet, `BACK` returns to the grid.
-- **Refresh:** every 15 seconds.
+- **Look:** every pet is a pastel blob with its own colour and ears and a face that follows its mood. Pets blink and bob,
+  sleepers get drifting "z"s, sick ones turn green, dead ones become ghosts. Happiness is four hearts, hunger four cookies.
+- **Details:** touch a tile to see that pet's full status card. `<` and `>` move to the neighbouring pet, `back` returns to the grid.
+- **Care:** the detail view has **feed**, **clean**, **heal** (medicine) and **wake** (`lights_on`, the emergency wake-up).
+  Each tap sends the same care message Carebert sends: the key is the pet id, the partition is its slot, the author is `CYD`.
+  A sleeping pet refuses everything except the lights, so only **wake** is active for it.
+- **Play:** a mini-game. Twelve sparkles pop up and shrink away; catch 4 or more and a `play` is sent, catch 9 or more and a
+  `praise` goes with it. Fewer than 4 sends nothing. The little `x` at the top right quits.
+- **Refresh:** every 15 seconds, and 2.5 seconds after a care message so you see its effect.
 
 ## How it works
 
 `demo.egbert.status` is compacted and has one partition per pet, so the newest record of each partition is that pet's
-current card. [`kafka_mini.h`](kafka_mini.h) is a minimal Kafka consumer (SASL PLAIN, ListOffsets, Fetch) that asks for
-the last record of all 16 partitions in one request. The connection is TLS, pinned to the broker's self-signed
+current card. [`kafka_mini.h`](kafka_mini.h) is a minimal Kafka client (SASL PLAIN, ListOffsets, Fetch, Produce) that asks for
+the last record of all 16 partitions in one request and sends the care messages. The connection is TLS, pinned to the broker's self-signed
 certificate in [`broker_cert.h`](broker_cert.h). The network runs in its own task, so the touch screen stays responsive.
 
 ## Build and flash
@@ -27,7 +34,8 @@ arduino-cli core install esp32:esp32
 arduino-cli lib install TFT_eSPI XPT2046_Bitbang_Slim
 ```
 
-Copy `secrets.h.example` to `secrets.h` and fill in your WiFi and the read-only demo login (`secrets.h` is gitignored).
+Copy `secrets.h.example` to `secrets.h` and fill in your WiFi, the read-only demo login for the display, and a login that
+may write to `demo.carebert.care` for the care buttons (`secrets.h` is gitignored).
 Then:
 
 ```

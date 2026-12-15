@@ -12,6 +12,9 @@
 #include "broker_cert.h"    // the demo broker's public, self-signed certificate
 #include "kafka_mini.h"
 
+enum Mood { M_NODATA, M_DEAD, M_SICK, M_ASLEEP, M_NEEDY, M_FINE };
+enum Mode { GRID, DETAIL, GAME };
+
 static const char* BROKER_HOST = "52.8.116.28";
 static const int   BROKER_PORT = 9094;
 static const char* TOPIC       = "demo.egbert.status";
@@ -39,6 +42,16 @@ static SemaphoreHandle_t lockPets;
 static char statusLine[64] = "starting";
 static uint32_t statusVer = 0;
 static uint32_t lastOkMs = 0;
+
+// a care action the user tapped, waiting for the network task to send it
+struct Action { bool pending = false; bool busy = false; int slot = 0; char petId[40] = ""; char action[12] = ""; char action2[12] = ""; };
+static Action act;
+static char toastText[48] = ""; static uint32_t toastUntil = 0, toastVer = 0;
+static void setToast(const char* m) {
+  xSemaphoreTake(lockPets, portMAX_DELAY);
+  strlcpy(toastText, m, sizeof toastText); toastUntil = millis() + 3500; toastVer++;
+  xSemaphoreGive(lockPets);
+}
 
 // --- tiny flat-JSON field readers (the status card is one flat object) ----------------------------------------------
 static const char* jFind(const char* js, const char* key) {
@@ -135,147 +148,490 @@ static void pollOnce() {
   Serial.printf("[kafka] ok, %d/%d cards, heap %u\n", have, PETS, (unsigned)ESP.getFreeHeap());
   setStatus("live");
 }
+// Sends one care message the way Carebert does: key = pet id, partition = slot, JSON as in the care contract.
+static bool sendCare(const Action& a, char* why, size_t whyCap) {
+  WiFiClientSecure tls;
+  tls.setCACert(BROKER_CERT);
+  if (!tls.connect(BROKER_HOST, BROKER_PORT, 10000)) { strlcpy(why, "no connection", whyCap); return false; }
+  KafkaMini k(tls);
+  if (!k.saslPlain(KAFKA_WRITER_USER, KAFKA_WRITER_PASSWORD)) { strlcpy(why, k.error(), whyCap); tls.stop(); return false; }
+  time_t now = time(nullptr); struct tm tmv; gmtime_r(&now, &tmv);
+  char at[32]; strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%S.000Z", &tmv);
+  bool ok = true;
+  for (int n = 0; n < 2 && ok; n++) {
+    const char* what = n == 0 ? a.action : a.action2;
+    if (!what[0]) continue;
+    char json[360];
+    snprintf(json, sizeof json,
+      "{\"actionId\":\"cyd-%lu-%08lx\",\"action\":\"%s\",\"petId\":\"%s\",\"reason\":\"touched on the Cheap Yellow Display\",\"by\":\"CYD\",\"at\":\"%s\"}",
+      (unsigned long)now, (unsigned long)esp_random(), what, a.petId, at);
+    ok = k.produce("demo.carebert.care", a.slot, a.petId, json, (int64_t)now * 1000);
+    if (!ok) strlcpy(why, k.error(), whyCap);
+  }
+  tls.stop();
+  return ok;
+}
 static void netTask(void*) {
+  uint32_t nextPoll = 0;
   for (;;) {
     if (WiFi.status() != WL_CONNECTED && !connectWifi()) { vTaskDelay(5000 / portTICK_PERIOD_MS); continue; }
     if (!syncClock()) { setStatus("no clock"); vTaskDelay(5000 / portTICK_PERIOD_MS); continue; }
-    pollOnce();
-    vTaskDelay(POLL_MS / portTICK_PERIOD_MS);
+    Action a; bool have = false;
+    xSemaphoreTake(lockPets, portMAX_DELAY);
+    if (act.pending) { a = act; act.pending = false; have = true; }
+    xSemaphoreGive(lockPets);
+    if (have) {
+      char why[40] = "";
+      bool ok = sendCare(a, why, sizeof why);
+      char msg[48]; if (ok) snprintf(msg, sizeof msg, a.action2[0] ? "sent: %s + %s" : "sent: %s", a.action, a.action2); else snprintf(msg, sizeof msg, "failed: %s", why);
+      Serial.printf("[care] %s %s -> %s\n", a.action, a.petId, ok ? "ok" : why);
+      setToast(msg);
+      xSemaphoreTake(lockPets, portMAX_DELAY); act.busy = false; xSemaphoreGive(lockPets);
+      nextPoll = millis() + 2500;                    // look again soon: the pet answers within a second or two
+    }
+    if ((int32_t)(millis() - nextPoll) >= 0) { pollOnce(); nextPoll = millis() + POLL_MS; }
+    vTaskDelay(100 / portTICK_PERIOD_MS);
   }
 }
 
 // --- UI (core 1) ----------------------------------------------------------------------------------------------------------
+// Everything is drawn from primitives into small sprites (no flicker, no image files): each pet is a pastel blob with
+// its own colour and ears, a face that follows its mood, and a little animation (bobbing and blinking).
+#define RGB(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
+static const uint16_t BG    = RGB(45, 32, 66);
+static const uint16_t INK   = RGB(58, 36, 76);
+static const uint16_t WHITE = RGB(255, 255, 255);
+static const uint16_t PINK  = RGB(255, 120, 160);
+static const uint16_t BLUSH = RGB(255, 150, 170);
+static const uint16_t COOKIE = RGB(240, 150, 60);
+static const uint16_t EMPTY = RGB(235, 220, 230);
+static const uint16_t PETCOL[8] = {
+  RGB(255, 190, 150), RGB(255, 226, 140), RGB(160, 225, 180), RGB(150, 205, 245),
+  RGB(205, 175, 245), RGB(250, 170, 200), RGB(205, 230, 140), RGB(255, 165, 150) };
+
 TFT_eSPI tft;
+TFT_eSprite tileSpr(&tft);
+TFT_eSprite faceSpr(&tft);
 XPT2046_Bitbang touch(32, 39, 25, 33, 320, 240);   // MOSI, MISO, CLK, CS (the touch chip has its own pins)
 
-static const int HEADER_H = 20, TILE_W = 80, TILE_H = 55;
-enum Mode { GRID, DETAIL };
+static const int HEADER_H = 22, TILE_W = 80, TILE_H = 54;
 static Mode mode = GRID;
 static int sel = 0;
 static uint32_t drawnVer[PETS];
 static uint32_t drawnStatusVer = 0;
 static bool needFull = true;
 
-static uint16_t C(uint8_t r, uint8_t g, uint8_t b) { return tft.color565(r, g, b); }
-
-static uint16_t tileColour(const Pet& p) {
-  if (!p.have) return C(40, 40, 40);
-  if (p.dead) return C(70, 70, 70);
-  if (p.sick) return C(190, 40, 40);
-  if (p.asleep) return C(40, 60, 140);
-  if (p.hunger <= 1 || p.happiness <= 1) return C(210, 130, 20);
-  return C(30, 140, 70);
+static Mood moodOf(const Pet& p) {
+  if (!p.have) return M_NODATA;
+  if (p.dead) return M_DEAD;
+  if (p.sick) return M_SICK;
+  if (p.asleep) return M_ASLEEP;
+  if (p.hunger <= 1 || p.happiness <= 1) return M_NEEDY;
+  return M_FINE;
+}
+static uint16_t moodBg(Mood m) {
+  switch (m) {
+    case M_FINE:   return RGB(175, 228, 195);
+    case M_ASLEEP: return RGB(196, 196, 238);
+    case M_NEEDY:  return RGB(252, 208, 160);
+    case M_SICK:   return RGB(246, 172, 172);
+    case M_DEAD:   return RGB(205, 205, 212);
+    default:       return RGB(80, 66, 104);
+  }
 }
 static const char* moodWord(const Pet& p) {
-  if (!p.have) return "no data";
-  if (p.dead) return "died";
-  if (p.sick) return "sick";
-  if (p.asleep) return "asleep";
-  if (p.hunger <= 1 && p.happiness <= 1) return "needy";
-  if (p.hunger <= 1) return "hungry";
-  if (p.happiness <= 1) return "sad";
-  return "fine";
-}
-static void bar(int x, int y, int v, uint16_t on, uint16_t off) {
-  for (int i = 0; i < MAX_HEARTS; i++) tft.fillRect(x + i * 9, y, 7, 7, i < v ? on : off);
+  switch (moodOf(p)) {
+    case M_NODATA: return "no data";
+    case M_DEAD:   return "gone to heaven";
+    case M_SICK:   return "feels sick";
+    case M_ASLEEP: return "sleeping";
+    case M_NEEDY:
+      if (p.hunger <= 1 && p.happiness <= 1) return "needs love";
+      return p.hunger <= 1 ? "hungry" : "sad";
+    default:       return "happy";
+  }
 }
 
-static void drawHeader() {
-  char line[64]; int alive = 0;
+static void heart(TFT_eSprite& s, int x, int y, int r, uint16_t c) {   // x = centre, y = top
+  s.fillCircle(x - r, y + r, r, c);
+  s.fillCircle(x + r, y + r, r, c);
+  s.fillTriangle(x - 2 * r, y + r + 1, x + 2 * r, y + r + 1, x, y + 4 * r, c);
+}
+
+static void curve(TFT_eSprite& s, int cx, int y, int w, int depth, bool smile, uint16_t c) {   // mouth
+  for (int t = -w; t <= w; t++) {
+    float u = (float)t / w, k = 1.0f - u * u;
+    int yy = smile ? y + (int)(k * depth) : y + depth - (int)(k * depth);
+    s.fillCircle(cx + t, yy, 1, c);
+  }
+}
+
+static void ears(TFT_eSprite& s, int cx, int cy, int R, int slot, uint16_t col) {
+  switch (slot & 3) {
+    case 0: // pointy ears
+      s.fillTriangle(cx - R, cy - R / 3, cx - R / 3, cy - R + 1, cx - R + 1, cy - R - R / 2, col);
+      s.fillTriangle(cx + R, cy - R / 3, cx + R / 3, cy - R + 1, cx + R - 1, cy - R - R / 2, col);
+      break;
+    case 1: // antenna with a bobble
+      s.drawFastVLine(cx, cy - R - R / 2, R / 2 + 2, INK);
+      s.fillCircle(cx, cy - R - R / 2, max(2, R / 7), PINK);
+      break;
+    case 2: // round bear ears
+      s.fillCircle(cx - R * 2 / 3, cy - R + 1, R / 3, col);
+      s.fillCircle(cx + R * 2 / 3, cy - R + 1, R / 3, col);
+      break;
+    default: // a little leaf
+      s.fillEllipse(cx - 2, cy - R - R / 4, R / 5 + 1, R / 3, RGB(120, 200, 120));
+      s.fillEllipse(cx + 3, cy - R - R / 5, R / 5, R / 4, RGB(150, 220, 140));
+      break;
+  }
+}
+
+static void poopIcon(TFT_eSprite& s, int x, int y, int u) {
+  uint16_t b = RGB(140, 92, 56);
+  s.fillCircle(x, y, u + 1, b); s.fillCircle(x, y - u, u, b); s.fillCircle(x, y - 2 * u + 1, max(1, u - 1), b);
+  s.fillCircle(x - u / 2, y - u + 1, 1, WHITE); s.fillCircle(x + u / 2, y - u + 1, 1, WHITE);
+}
+
+// Draws one pet centred at (cx, cy). r is the radius of a full-grown pet. frame (0..3) drives bobbing and blinking.
+static void drawPet(TFT_eSprite& s, int cx, int cy, int r, const Pet& p, int slot, int frame) {
+  if (!p.have) {                                    // empty slot: a dotted question mark
+    s.drawCircle(cx, cy, r, RGB(150, 130, 175)); s.drawCircle(cx, cy, r - 1, RGB(150, 130, 175));
+    s.setTextColor(RGB(190, 170, 215)); s.setTextDatum(MC_DATUM); s.drawString("?", cx, cy, 4);
+    return;
+  }
+  uint16_t col = PETCOL[slot & 7];
+  bool egg = strcmp(p.stage, "EGG") == 0;
+  int bob = (!p.asleep && (frame == 1 || frame == 3)) ? -2 : 0;
+
+  if (p.dead) {                                      // a small ghost, floating
+    int fl = (frame & 1) ? -2 : 1; int R = r * 9 / 10; int y = cy + fl - 2;
+    uint16_t g = RGB(246, 246, 255);
+    s.fillCircle(cx, y, R, g); s.fillRect(cx - R, y, 2 * R + 1, R - 1, g);
+    for (int k = -1; k <= 1; k++) s.fillCircle(cx + k * (2 * R / 3), y + R - 2, R / 3, g);
+    int ex = R * 2 / 5, ey = y - R / 5, e = max(2, R / 6);
+    for (int sgn = -1; sgn <= 1; sgn += 2) {
+      s.drawLine(cx + sgn * ex - e, ey - e, cx + sgn * ex + e, ey + e, INK);
+      s.drawLine(cx + sgn * ex - e, ey + e, cx + sgn * ex + e, ey - e, INK);
+    }
+    s.drawCircle(cx, y + R / 2, max(2, R / 7), INK);
+    s.drawEllipse(cx, y - R - 3, R / 2, max(2, R / 6), RGB(255, 220, 90));
+    return;
+  }
+  if (egg) {                                         // a speckled egg that wobbles
+    int wob = (frame == 1) ? -2 : (frame == 3 ? 2 : 0);
+    s.fillEllipse(cx + wob, cy, r * 3 / 4, r, RGB(255, 250, 238));
+    s.fillCircle(cx + wob - r / 4, cy - r / 4, max(2, r / 6), col);
+    s.fillCircle(cx + wob + r / 4, cy + r / 6, max(2, r / 5), col);
+    s.fillCircle(cx + wob - r / 6, cy + r / 2, max(1, r / 7), col);
+    return;
+  }
+
+  int R = r;
+  if (!strcmp(p.stage, "BABY")) R = r * 65 / 100;
+  else if (!strcmp(p.stage, "CHILD")) R = r * 80 / 100;
+  else if (!strcmp(p.stage, "TEEN")) R = r * 90 / 100;
+  int y = cy + (r - R) * 2 / 3 + bob;                // smaller pets sit lower, bigger ones are centred
+  uint16_t body = p.sick ? RGB(196, 226, 150) : col;
+
+  ears(s, cx, y, R, slot, body);
+  s.fillEllipse(cx - R / 2, y + R, R / 3 + 1, R / 5 + 1, body);      // feet
+  s.fillEllipse(cx + R / 2, y + R, R / 3 + 1, R / 5 + 1, body);
+  s.fillEllipse(cx, y, R, R * 9 / 10, body);                         // body
+  s.fillEllipse(cx - R / 3, y - R / 2, R / 5, R / 8, (uint16_t)(body | 0x7BEF));
+
+  int ex = R * 2 / 5, ey = y - R / 8, er = max(2, R / 6);
+  bool closed = p.asleep || frame == 3;
+  for (int sgn = -1; sgn <= 1; sgn += 2) {
+    int x = cx + sgn * ex;
+    if (p.sick) { s.drawLine(x - er, ey - 1, x + er, ey + 1, INK); s.drawLine(x - er, ey, x + er, ey + 2, INK); }
+    else if (closed) { s.fillRect(x - er, ey, 2 * er + 1, 2, INK); s.drawPixel(x - er, ey - 1, INK); s.drawPixel(x + er, ey - 1, INK); }
+    else { s.fillCircle(x, ey, er, INK); s.fillCircle(x - er / 3, ey - er / 3, max(1, er / 3), WHITE); }
+    if (!p.sick) s.fillCircle(x + sgn * (er + 1), ey + er * 2, max(2, R / 8), BLUSH);   // blush
+  }
+  if (!strcmp(p.stage, "SENIOR")) {                  // tiny round glasses
+    for (int sgn = -1; sgn <= 1; sgn += 2) s.drawCircle(cx + sgn * ex, ey, er + 3, INK);
+    s.drawFastHLine(cx - ex + er + 3, ey, 2 * ex - 2 * er - 6, INK);
+  }
+
+  int my = y + R * 2 / 5, mw = max(3, R / 4), dp = max(2, R / 6);
+  if (p.asleep) s.fillRect(cx - 1, my, 3, 2, INK);
+  else if (p.hunger <= 1) { s.fillCircle(cx, my + 1, max(2, R / 7), INK); s.fillCircle(cx, my + 2, max(1, R / 11), PINK); }
+  else if (p.happiness >= 3) curve(s, cx, my - 1, mw, dp, true, INK);
+  else if (p.happiness == 2) s.fillRect(cx - mw / 2, my, mw, 2, INK);
+  else curve(s, cx, my, mw, dp, false, INK);
+
+  if (p.sick) { s.fillCircle(cx + R, y - R / 2 + (frame & 1), 2, RGB(120, 190, 255)); s.fillTriangle(cx + R - 2, y - R / 2, cx + R + 2, y - R / 2, cx + R, y - R / 2 - 4, RGB(120, 190, 255)); }
+  if (p.asleep) {                                    // drifting z's
+    s.setTextColor(INK); s.setTextDatum(TL_DATUM);
+    s.drawString("z", cx + R - 2, y - R + 2 - (frame & 3) * 2, 2);
+    s.drawString("z", cx + R + 5, y - R - 8 - (frame & 3) * 2, 1);
+  }
+  if (p.poop > 0) poopIcon(s, cx + R, y + R, max(2, R / 7));
+}
+
+static void header() {
+  int alive = 0; char st[64];
   xSemaphoreTake(lockPets, portMAX_DELAY);
   for (int i = 0; i < PETS; i++) if (pets[i].have && !pets[i].dead) alive++;
-  char st[64]; strlcpy(st, statusLine, sizeof st); drawnStatusVer = statusVer;
+  strlcpy(st, statusLine, sizeof st); drawnStatusVer = statusVer;
   xSemaphoreGive(lockPets);
-  tft.fillRect(0, 0, 320, HEADER_H, TFT_BLACK);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK); tft.setTextDatum(TL_DATUM);
-  snprintf(line, sizeof line, "Tamagotchis  %d/%d alive", alive, PETS);
-  tft.drawString(line, 4, 2, 2);
-  tft.setTextDatum(TR_DATUM);
-  tft.setTextColor(strcmp(st, "live") == 0 ? TFT_GREEN : TFT_YELLOW, TFT_BLACK);
-  tft.drawString(st, 316, 2, 2);
+  tft.fillRect(0, 0, 320, HEADER_H, BG);
+  tft.fillCircle(11, 9, 3, PINK); tft.fillCircle(17, 9, 3, PINK); tft.fillTriangle(8, 11, 20, 11, 14, 19, PINK);
+  char line[48]; snprintf(line, sizeof line, "Tamagotchis  %d/%d alive", alive, PETS);
+  tft.setTextColor(RGB(255, 225, 235), BG); tft.setTextDatum(TL_DATUM); tft.drawString(line, 28, 3, 2);
+  bool live = strcmp(st, "live") == 0;
+  tft.setTextColor(live ? RGB(150, 235, 180) : RGB(255, 220, 120), BG); tft.setTextDatum(TR_DATUM);
+  tft.drawString(live ? "live" : st, 316, 3, 2);
 }
 
-static void drawTile(int i) {
-  Pet p;
-  xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[i]; xSemaphoreGive(lockPets);
-  int x = (i % 4) * TILE_W, y = HEADER_H + (i / 4) * TILE_H;
-  uint16_t bg = tileColour(p);
-  tft.fillRoundRect(x + 2, y + 2, TILE_W - 4, TILE_H - 4, 5, bg);
-  tft.setTextColor(TFT_WHITE, bg); tft.setTextDatum(TL_DATUM);
-  char nm[12]; strlcpy(nm, p.have ? p.name : "-", sizeof nm);
-  tft.drawString(nm, x + 6, y + 6, 2);
-  tft.drawString(p.have && !p.dead ? p.stage : moodWord(p), x + 6, y + 24, 1);
+static void drawTile(int i, int frame) {
+  Pet p; xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[i]; xSemaphoreGive(lockPets);
+  int w = TILE_W - 4, h = TILE_H - 4;
+  Mood m = moodOf(p);
+  tileSpr.fillSprite(BG);
+  tileSpr.fillRoundRect(0, 0, w, h, 9, moodBg(m));
+  tileSpr.setTextColor(INK); tileSpr.setTextDatum(TL_DATUM);
+  char nm[14]; strlcpy(nm, p.have ? p.name : "-", sizeof nm);
+  tileSpr.drawString(nm, 5, 3, 1);
+  drawPet(tileSpr, 19, 33, 12, p, i, frame);
   if (p.have && !p.dead) {
-    tft.drawString(moodWord(p), x + 6, y + 34, 1);
-    bar(x + 6, y + 44, p.hunger, TFT_WHITE, C(0, 0, 0));
-    // happiness is drawn at the right so the two read as a pair
-    bar(x + TILE_W - 6 - (MAX_HEARTS * 9 - 2), y + 44, p.happiness, C(255, 220, 80), C(0, 0, 0));
+    for (int k = 0; k < MAX_HEARTS; k++) heart(tileSpr, 46 + k * 9, 14, 2, k < p.happiness ? PINK : EMPTY);
+    for (int k = 0; k < MAX_HEARTS; k++) tileSpr.fillCircle(46 + k * 9, 31, 3, k < p.hunger ? COOKIE : EMPTY);
   }
+  tileSpr.setTextColor(INK); tileSpr.setTextDatum(TL_DATUM);
+  if (!p.have || p.dead) tileSpr.drawString(moodWord(p), 38, 22, 1);
+  else tileSpr.drawString(moodWord(p), 38, 39, 1);
+  tileSpr.pushSprite((i % 4) * TILE_W + 2, HEADER_H + (i / 4) * TILE_H + 2);
   drawnVer[i] = p.ver;
 }
 
-static void drawGrid() {
-  if (needFull) { tft.fillScreen(TFT_BLACK); needFull = false; for (int i = 0; i < PETS; i++) drawnVer[i] = 0xFFFFFFFF; drawHeader(); }
+static void drawGrid(int frame, bool frameChanged) {
+  if (needFull) { tft.fillScreen(BG); needFull = false; for (int i = 0; i < PETS; i++) drawnVer[i] = 0xFFFFFFFF; header(); frameChanged = true; }
   for (int i = 0; i < PETS; i++) {
     uint32_t v; xSemaphoreTake(lockPets, portMAX_DELAY); v = pets[i].ver; xSemaphoreGive(lockPets);
-    if (v != drawnVer[i]) drawTile(i);
+    if (frameChanged || v != drawnVer[i]) drawTile(i, frame);
   }
   uint32_t sv; xSemaphoreTake(lockPets, portMAX_DELAY); sv = statusVer; xSemaphoreGive(lockPets);
-  if (sv != drawnStatusVer) drawHeader();
+  if (sv != drawnStatusVer) header();
 }
 
-static void button(int x, int w, const char* label) {
-  tft.fillRoundRect(x, 200, w, 36, 6, C(60, 60, 70));
-  tft.setTextColor(TFT_WHITE, C(60, 60, 70)); tft.setTextDatum(MC_DATUM);
-  tft.drawString(label, x + w / 2, 218, 2);
+static void navButton(int x, int w, int kind) {
+  uint16_t b = RGB(255, 255, 255);
+  tft.fillRoundRect(x, 212, w, 26, 10, b); tft.drawRoundRect(x, 212, w, 26, 10, INK);
+  int cx = x + w / 2, cy = 225;
+  if (kind == 0) tft.fillTriangle(cx + 6, cy - 8, cx + 6, cy + 8, cx - 7, cy, PINK);
+  else if (kind == 2) tft.fillTriangle(cx - 6, cy - 8, cx - 6, cy + 8, cx + 7, cy, PINK);
+  else { tft.setTextColor(INK, b); tft.setTextDatum(MC_DATUM); tft.drawString("back", cx, cy, 2); }
 }
-static void row(int y, const char* k, const char* v, uint16_t bg) {
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(C(200, 200, 200), bg); tft.drawString(k, 10, y, 2);
-  tft.setTextColor(TFT_WHITE, bg);        tft.drawString(v, 120, y, 2);
+static void pill(int x, int y, const char* t, uint16_t c) {
+  int w = strlen(t) * 6 + 14;
+  tft.fillRoundRect(x, y, w, 16, 8, c); tft.setTextColor(INK, c); tft.setTextDatum(MC_DATUM); tft.drawString(t, x + w / 2, y + 8, 1);
 }
-static void drawDetail() {
-  Pet p;
-  xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[sel]; xSemaphoreGive(lockPets);
-  uint16_t bg = tileColour(p);
-  tft.fillScreen(bg);
-  tft.setTextColor(TFT_WHITE, bg); tft.setTextDatum(TL_DATUM);
-  char t[48]; snprintf(t, sizeof t, "%s  (slot %d)", p.have ? p.name : "no data", sel);
-  tft.drawString(t, 10, 8, 4);
-  if (p.have) {
-    char v[48];
-    row(42, "state", p.dead ? "died" : moodWord(p), bg);
-    snprintf(v, sizeof v, "%s%s%s", p.stage, p.breed[0] ? ", " : "", p.breed); row(60, "stage", v, bg);
-    snprintf(v, sizeof v, "%d", p.generation); row(78, "generation", v, bg);
-    snprintf(v, sizeof v, "%d / %d", p.hunger, MAX_HEARTS); row(96, "hunger", v, bg);
-    snprintf(v, sizeof v, "%d / %d", p.happiness, MAX_HEARTS); row(114, "happiness", v, bg);
-    snprintf(v, sizeof v, "disc %d  weight %d  poop %d", p.discipline, p.weight, p.poop); row(132, "care", v, bg);
-    snprintf(v, sizeof v, "%s%s%s", p.sick ? "sick " : "", p.asleep ? "asleep " : "", p.lightOn ? "light on" : "light off"); row(150, "flags", v, bg);
-    snprintf(v, sizeof v, "%ld ticks", p.ageTicks); row(168, "age", v, bg);
-    char hhmmss[10] = ""; if (strlen(p.at) >= 19) { memcpy(hhmmss, p.at + 11, 8); hhmmss[8] = 0; }
-    snprintf(v, sizeof v, "%s UTC", hhmmss); row(186, "updated", v, bg);
+static void heartOnScreen(int x, int y) {
+  tft.fillCircle(x - 2, y + 2, 2, PINK); tft.fillCircle(x + 2, y + 2, 2, PINK); tft.fillTriangle(x - 4, y + 3, x + 4, y + 3, x, y + 8, PINK);
+}
+static void bigHeart(int x, int y, uint16_t c) {                   // directly on the screen, radius 5
+  tft.fillCircle(x - 5, y + 5, 5, c); tft.fillCircle(x + 5, y + 5, 5, c); tft.fillTriangle(x - 9, y + 7, x + 9, y + 7, x, y + 19, c);
+}
+
+// The five care buttons of the detail view. A sleeping pet refuses everything except the lights, so only "wake" is live then.
+struct CareBtn { const char* label; const char* action; uint16_t colour; };
+static const CareBtn CARE[5] = {
+  { "feed",  "feed",      RGB(255, 196, 120) },
+  { "play",  "play",      RGB(255, 170, 200) },   // opens the game
+  { "clean", "clean",     RGB(160, 215, 250) },
+  { "heal",  "medicine",  RGB(170, 235, 190) },
+  { "wake",  "lights_on", RGB(255, 235, 120) } };
+static const int CARE_Y = 180, CARE_H = 28;
+static void careButtons(const Pet& p) {
+  bool live = p.have && !p.dead;
+  for (int i = 0; i < 5; i++) {
+    bool usable = live && (i == 4 || !p.asleep);
+    int x = 4 + i * 63;
+    uint16_t c = usable ? CARE[i].colour : RGB(225, 225, 230);
+    tft.fillRoundRect(x, CARE_Y, 59, CARE_H, 10, c);
+    tft.drawRoundRect(x, CARE_Y, 59, CARE_H, 10, (i == 4 && p.asleep) ? PINK : INK);
+    tft.setTextColor(usable ? INK : RGB(150, 150, 160), c); tft.setTextDatum(MC_DATUM);
+    tft.drawString(CARE[i].label, x + 29, CARE_Y + CARE_H / 2, 2);
   }
-  button(8, 90, "<");
-  button(115, 90, "BACK");
-  button(222, 90, ">");
+}
+
+static uint32_t drawnToastVer = 0;
+static void drawDetailStatic() {
+  Pet p; char toast[48]; bool toastOn;
+  xSemaphoreTake(lockPets, portMAX_DELAY);
+  p = pets[sel]; strlcpy(toast, toastText, sizeof toast); toastOn = (int32_t)(toastUntil - millis()) > 0; drawnToastVer = toastVer;
+  xSemaphoreGive(lockPets);
+  uint16_t bg = moodBg(moodOf(p));
+  tft.fillScreen(bg);
+  tft.setTextColor(INK, bg); tft.setTextDatum(TL_DATUM);
+  tft.drawString(p.have ? p.name : "no data yet", 12, 6, 4);
+  char t[64]; snprintf(t, sizeof t, "#%d", sel); tft.setTextDatum(TR_DATUM); tft.drawString(t, 310, 10, 2);
+  tft.setTextDatum(TL_DATUM);
+  if (p.have) {
+    snprintf(t, sizeof t, "%s%s%s  -  generation %d", p.dead ? "ghost" : p.stage, p.breed[0] ? ", " : "", p.breed, p.generation);
+    tft.drawString(t, 12, 34, 2);
+    if (!p.dead) {
+      tft.drawString("happiness", 134, 54, 2);
+      for (int k = 0; k < MAX_HEARTS; k++) bigHeart(142 + k * 24, 72, k < p.happiness ? PINK : EMPTY);
+      tft.drawString("hunger", 134, 96, 2);
+      for (int k = 0; k < MAX_HEARTS; k++) tft.fillCircle(144 + k * 24, 128, 8, k < p.hunger ? COOKIE : EMPTY);
+      if (toastOn) pill(134, 142, toast, RGB(255, 255, 255));
+      else {
+        int x = 134;
+        pill(x, 142, p.asleep ? "asleep" : "awake", RGB(255, 255, 255)); x += (p.asleep ? 6 : 5) * 6 + 20;
+        pill(x, 142, p.sick ? "sick" : "healthy", p.sick ? RGB(255, 190, 190) : RGB(255, 255, 255)); x += (p.sick ? 4 : 7) * 6 + 20;
+        pill(x, 142, p.lightOn ? "light on" : "light off", RGB(255, 255, 255));
+      }
+    } else {
+      tft.drawString("this pet has died", 134, 80, 2);
+      tft.drawString("Carebert will ask for a", 134, 104, 1);
+      tft.drawString("new egg in a while.", 134, 116, 1);
+      if (toastOn) pill(134, 142, toast, RGB(255, 255, 255));
+    }
+    char hms[10] = ""; if (strlen(p.at) >= 19) { memcpy(hms, p.at + 11, 8); hms[8] = 0; }
+    snprintf(t, sizeof t, "discipline %d  weight %d  poop %d  age %ld  %s UTC", p.discipline, p.weight, p.poop, p.ageTicks, hms);
+    tft.setTextColor(INK, bg); tft.drawString(t, 6, 166, 1);
+  }
+  careButtons(p);
+  navButton(8, 90, 0); navButton(115, 90, 1); navButton(222, 90, 2);
   drawnVer[sel] = p.ver;
+}
+static void drawDetailFace(int frame) {
+  Pet p; xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[sel]; xSemaphoreGive(lockPets);
+  faceSpr.fillSprite(moodBg(moodOf(p)));
+  drawPet(faceSpr, 55, 56, 38, p, sel, frame);
+  faceSpr.pushSprite(10, 54);
+}
+
+static bool queueCare(const char* a1, const char* a2) {
+  Pet p; xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[sel]; xSemaphoreGive(lockPets);
+  if (!p.have || p.dead || p.id[0] == 0) { setToast("nobody to care for"); return false; }
+  bool busy = false;
+  xSemaphoreTake(lockPets, portMAX_DELAY);
+  if (act.busy) busy = true;
+  else {
+    act.busy = true; act.pending = true; act.slot = sel;
+    strlcpy(act.petId, p.id, sizeof act.petId); strlcpy(act.action, a1, sizeof act.action); strlcpy(act.action2, a2, sizeof act.action2);
+  }
+  xSemaphoreGive(lockPets);
+  setToast(busy ? "still sending..." : "sending...");
+  return !busy;
+}
+
+// --- play: catch the sparkles ----------------------------------------------------------------------------------------
+// Twelve sparkles pop up one after another and shrink away. Catch at least 4 and a real "play" is sent to the pet;
+// catch 9 or more and a "praise" goes with it.
+struct Game {
+  int round = 0, score = 0, sx = 0, sy = 0, life = 1200;
+  bool active = false, over = false;
+  uint32_t spawnAt = 0, expireAt = 0, eraseAt = 0, hopUntil = 0, overAt = 0;
+  Pet pet;
+};
+static Game g;
+static const int ROUNDS = 12, NEED_PLAY = 4, NEED_PRAISE = 9;
+
+static void gameHeader() {
+  tft.fillRect(0, 0, 320, 26, BG);
+  char t[40]; snprintf(t, sizeof t, "Catch the sparkles!  %d caught", g.score);
+  tft.setTextColor(RGB(255, 225, 235), BG); tft.setTextDatum(TL_DATUM); tft.drawString(t, 8, 4, 2);
+  tft.setTextDatum(TR_DATUM); tft.drawString("x", 312, 4, 2);
+  tft.fillRect(0, 22, 320 * g.round / ROUNDS, 3, PINK);
+}
+static void sparkle(int x, int y, int r, uint16_t c) {
+  int w = max(2, r / 4);
+  tft.fillTriangle(x, y - r, x - w, y, x + w, y, c); tft.fillTriangle(x, y + r, x - w, y, x + w, y, c);
+  tft.fillTriangle(x - r, y, x, y - w, x, y + w, c); tft.fillTriangle(x + r, y, x, y - w, x, y + w, c);
+  tft.fillCircle(x, y, max(2, r / 5), WHITE);
+}
+static void gameErase() { tft.fillRect(g.sx - 28, g.sy - 28, 57, 57, BG); }
+
+static void gameStart() {
+  g = Game();
+  xSemaphoreTake(lockPets, portMAX_DELAY); g.pet = pets[sel]; xSemaphoreGive(lockPets);
+  g.pet.asleep = false; g.pet.hunger = max(g.pet.hunger, 2); if (!g.pet.sick) g.pet.happiness = max(g.pet.happiness, 3);
+  g.spawnAt = millis() + 700;
+  mode = GAME; needFull = true;
+}
+static void gameFinish() {
+  g.over = true; g.overAt = millis() + 2800; g.active = false;
+  bool play = g.score >= NEED_PLAY, praise = g.score >= NEED_PRAISE;
+  tft.fillRect(124, 28, 196, 206, BG);
+  tft.setTextColor(praise ? PINK : (play ? RGB(150, 235, 180) : RGB(255, 220, 120)), BG); tft.setTextDatum(MC_DATUM);
+  tft.drawString(praise ? "Amazing!" : (play ? "Nice!" : "Oh no..."), 222, 90, 4);
+  char t[48]; snprintf(t, sizeof t, "%d of %d caught", g.score, ROUNDS);
+  tft.setTextColor(RGB(255, 225, 235), BG); tft.drawString(t, 222, 126, 2);
+  tft.drawString(praise ? "play + praise sent" : (play ? "play sent" : "catch 4 to send play"), 222, 150, 2);
+  if (play) queueCare("play", praise ? "praise" : "");
+}
+static void gameStep(int frame, bool fc) {
+  uint32_t now = millis();
+  if (needFull) { needFull = false; tft.fillScreen(BG); gameHeader(); fc = true; }
+  if (g.over) { if ((int32_t)(now - g.overAt) > 0) { mode = DETAIL; needFull = true; } return; }
+  if (g.eraseAt && (int32_t)(now - g.eraseAt) > 0) { gameErase(); g.eraseAt = 0; }
+  if (!g.active && (int32_t)(now - g.spawnAt) >= 0) {
+    if (g.round >= ROUNDS) { gameFinish(); return; }
+    if (g.eraseAt) { gameErase(); g.eraseAt = 0; }
+    g.sx = 156 + esp_random() % 136; g.sy = 56 + esp_random() % 136;
+    g.life = max(650, 1350 - g.round * 55); g.expireAt = now + g.life; g.active = true;
+  }
+  static uint32_t lastTick = 0; uint32_t tick = now / 90;
+  bool hop = (int32_t)(g.hopUntil - now) > 0;
+  if (g.active) {
+    if ((int32_t)(now - g.expireAt) >= 0) { gameErase(); g.active = false; g.round++; g.spawnAt = now + 250; gameHeader(); }
+    else if (tick != lastTick) {
+      gameErase();
+      float k = (float)(g.expireAt - now) / g.life;
+      sparkle(g.sx, g.sy, 9 + (int)(11 * k) + ((tick & 1) ? 2 : 0), (k < 0.3f) ? RGB(255, 170, 120) : RGB(255, 235, 120));
+    }
+  }
+  if (tick != lastTick || fc) {
+    faceSpr.fillSprite(BG);
+    drawPet(faceSpr, 55, hop ? 62 : 72, 34, g.pet, sel, hop ? 1 : frame);
+    faceSpr.pushSprite(8, 60);
+  }
+  lastTick = tick;
+}
+static void gameTap(int x, int y) {
+  if (y < 26 && x > 280) { mode = DETAIL; needFull = true; return; }   // the little x quits without sending anything
+  if (!g.active || g.over) return;
+  int dx = x - g.sx, dy = y - g.sy;
+  if (dx * dx + dy * dy > 30 * 30) return;
+  g.score++; g.round++; g.active = false; g.spawnAt = millis() + 200; g.hopUntil = millis() + 380;
+  gameErase();
+  for (int k = 0; k < 4; k++) heartOnScreen(g.sx + (k - 2) * 12 + 6, g.sy - 6 - (k & 1) * 8);
+  g.eraseAt = millis() + 320;
+  gameHeader();
+}
+
+static void careTapped(int i) {
+  Pet p; xSemaphoreTake(lockPets, portMAX_DELAY); p = pets[sel]; xSemaphoreGive(lockPets);
+  if (!p.have || p.dead || p.id[0] == 0) { setToast("nobody to care for"); return; }
+  if (p.asleep && i != 4) { setToast("asleep - tap wake first"); return; }
+  if (i == 1) { gameStart(); return; }               // play is a game: the result decides what gets sent
+  queueCare(CARE[i].action, "");
 }
 
 static bool touchDown = false;
 static void handleTouch() {
   TouchPoint t = touch.getTouch();
   bool down = t.zRaw > 200;
-  if (down && !touchDown) {                     // act on the press, once
+  if (down && !touchDown) {                          // act on the press, once
     int x = t.x, y = t.y;
-    if (mode == GRID) {
+    if (mode == GAME) {
+      gameTap(x, y);
+    } else if (mode == GRID) {
       if (y >= HEADER_H) {
         int col = constrain(x / TILE_W, 0, 3), r = constrain((y - HEADER_H) / TILE_H, 0, 3);
-        sel = r * 4 + col; mode = DETAIL; drawDetail();
+        sel = r * 4 + col; mode = DETAIL; needFull = true;
       }
-    } else if (y >= 195) {
-      if (x < 105) { sel = (sel + PETS - 1) % PETS; drawDetail(); }
-      else if (x > 212) { sel = (sel + 1) % PETS; drawDetail(); }
+    } else if (y >= 210) {
+      if (x < 105) { sel = (sel + PETS - 1) % PETS; needFull = true; }
+      else if (x > 212) { sel = (sel + 1) % PETS; needFull = true; }
       else { mode = GRID; needFull = true; }
+    } else if (y >= CARE_Y - 4 && y < 210) {
+      careTapped(constrain((x - 2) / 63, 0, 4));
     }
   }
   touchDown = down;
@@ -289,18 +645,31 @@ void setup() {
   tft.invertDisplay(1);
 #endif
   tft.setRotation(1);
-  tft.fillScreen(TFT_BLACK);
-  pinMode(21, OUTPUT); digitalWrite(21, HIGH);   // backlight
+  tft.fillScreen(BG);
+  pinMode(21, OUTPUT); digitalWrite(21, HIGH);       // backlight
   touch.begin();
+  tileSpr.setColorDepth(16); tileSpr.createSprite(TILE_W - 4, TILE_H - 4);
+  faceSpr.setColorDepth(16); faceSpr.createSprite(110, 118);
   xTaskCreatePinnedToCore(netTask, "net", 20000, nullptr, 1, nullptr, 0);
 }
 
 void loop() {
   handleTouch();
-  if (mode == GRID) drawGrid();
-  else {
+  int frame = (millis() / 380) % 4;
+  static int lastFrame = -1;
+  bool fc = frame != lastFrame; lastFrame = frame;
+  if (mode == GAME) {
+    gameStep(frame, fc);
+  } else if (mode == GRID) {
+    drawGrid(frame, fc);
+  } else {
     uint32_t v; xSemaphoreTake(lockPets, portMAX_DELAY); v = pets[sel].ver; xSemaphoreGive(lockPets);
-    if (v != drawnVer[sel]) drawDetail();
+    static bool toastWasOn = false;
+    uint32_t tv; bool on; xSemaphoreTake(lockPets, portMAX_DELAY); tv = toastVer; on = (int32_t)(toastUntil - millis()) > 0; xSemaphoreGive(lockPets);
+    bool toastChanged = tv != drawnToastVer || (toastWasOn && !on);
+    toastWasOn = on;
+    if (needFull || toastChanged || v != drawnVer[sel]) { needFull = false; drawDetailStatic(); fc = true; }
+    if (fc) drawDetailFace(frame);
   }
-  delay(30);
+  delay(20);
 }

@@ -84,6 +84,31 @@ class KafkaMini {
     return ok ? true : fail("bad fetch reply");
   }
 
+  // Sends one record to one partition (Produce v3, acks=1) and waits for the broker's answer.
+  bool produce(const char* topic, int partition, const char* key, const char* value, int64_t tsMs) {
+    size_t kl = strlen(key), vl = strlen(value);
+    W rec; rec.i8(0); rec.varint(0); rec.varint(0); rec.varint((int64_t)kl); rec.raw(key, kl);
+    rec.varint((int64_t)vl); rec.raw(value, vl); rec.varint(0);
+    W body;                                                  // everything the CRC covers
+    body.i16(0); body.i32(0); body.i64(tsMs); body.i64(tsMs); body.i64(-1); body.i16(-1); body.i32(-1); body.i32(1);
+    body.varint((int64_t)rec.n); body.bytes(rec.b, rec.n);
+    if (body.n >= sizeof body.b - 1 || rec.n >= sizeof rec.b - 1) return fail("message too big");
+    uint32_t crc = crc32c(body.b, body.n);
+    W batch; batch.i64(0); batch.i32((int32_t)(4 + 1 + 4 + body.n)); batch.i32(-1); batch.i8(2); batch.i32((int32_t)crc);
+    batch.bytes(body.b, body.n);
+    W req; req.i16(-1); req.i16(1); req.i32(5000); req.i32(1); req.str(topic); req.i32(1);
+    req.i32(partition); req.i32((int32_t)batch.n); req.bytes(batch.b, batch.n);
+    if (!roundTrip(0, 3, req)) return false;
+    R r(resp_, respLen_);
+    r.i32(); r.skip(r.i16()); r.i32(); r.i32();              // topics, topic name, partitions, partition
+    int16_t e = r.i16();
+    bool ok = r.ok;
+    free(resp_); resp_ = nullptr;
+    if (!ok) return fail("bad produce reply");
+    if (e != 0) { snprintf(errbuf_, sizeof errbuf_, "refused (code %d)", e); err_ = errbuf_; return false; }
+    return true;
+  }
+
  private:
   // --- bounds-checked big-endian reader --------------------------------------------------------
   struct R {
@@ -116,7 +141,19 @@ class KafkaMini {
     void i64(int64_t v) { i32((int32_t)(v >> 32)); i32((int32_t)v); }
     void raw(const char* s, size_t k) { for (size_t i = 0; i < k; i++) i8(s[i]); }
     void str(const char* s) { size_t k = strlen(s); i16((int)k); raw(s, k); }
+    void bytes(const uint8_t* s, size_t k) { for (size_t i = 0; i < k; i++) i8(s[i]); }
+    void varint(int64_t v) {                  // zigzag, as used inside record batches
+      uint64_t z = ((uint64_t)v << 1) ^ (uint64_t)(v >> 63);
+      while (z >= 0x80) { i8((int)((z & 0x7F) | 0x80)); z >>= 7; }
+      i8((int)z);
+    }
   };
+
+  static uint32_t crc32c(const uint8_t* d, size_t n) {   // Castagnoli, as Kafka record batches require
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) { c ^= d[i]; for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0x82F63B78u & (0u - (c & 1u))); }
+    return ~c;
+  }
 
   bool fail(const char* m) { err_ = m; return false; }
 
@@ -196,4 +233,5 @@ class KafkaMini {
   size_t respLen_ = 0;
   int32_t corr_ = 0;
   const char* err_ = "";
+  char errbuf_[32];
 };
