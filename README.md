@@ -34,6 +34,8 @@ certificate in [`broker_cert.h`](broker_cert.h). The network runs in its own tas
 The same topics are also covered by Postman Kafka collections, so you can read the pets' status, play Carebert or play a pet
 without any hardware:
 
+- **Documentation site:** [Kafka Tamagotchi](https://kafka-tamagotchi.docs.buildwithfern.com) describes the pets, the four topics (with their AsyncAPI documents)
+  and the collections
 - **Public workspace:** [Kafka Tamagotchi Example](https://go.postman.co/workspace/Kafka-Tamagotchi-Example~5c80659c-a605-4286-ab45-d9863345736b/overview)
   (collections, AsyncAPI specs and environments you can run; the read-only login is already filled in)
 - **In this repo:** [`postman/`](postman) holds copies of the two collections
@@ -42,6 +44,21 @@ without any hardware:
   [environments](postman/environments) and the four [AsyncAPI specs](postman/specs). [`postman/README.md`](postman/README.md)
   shows how to run them with the Postman CLI. They come from the
   [Carebert repo](https://github.com/postman-solutions-eng/astropet-care).
+
+## Documentation site
+
+The site [kafka-tamagotchi.docs.buildwithfern.com](https://kafka-tamagotchi.docs.buildwithfern.com) is built with [Fern](https://buildwithfern.com). Its source is in
+[`fern/`](fern): `docs.yml` holds the navigation and theme, and `pages/` holds the pages (an overview, the pets, one page per
+topic and the Postman collections).
+
+To publish a change, you need to belong to the Fern organization named in [`fern/fern.config.json`](fern/fern.config.json)
+and an API key for it in `FERN_TOKEN`. Run these from the repository root:
+
+```
+fern check
+FERN_TOKEN=... fern generate --docs --preview        # a temporary preview address
+FERN_TOKEN=... fern generate --docs --no-prompt      # the live site
+```
 
 ## Build and flash
 

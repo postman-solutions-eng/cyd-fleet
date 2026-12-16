@@ -1,0 +1,43 @@
+---
+title: Kafka Tamagotchi
+subtitle: Sixteen virtual pets, one caretaker and four Kafka topics, tested with Postman
+---
+
+Remember Tamagotchis and their funny names? Egbert is a virtual pet agent, deployed sixteen times, once per pet. Carebert is the agent that looks after all of them. The pets and Carebert never call each other: they talk only over Kafka.
+
+Postman checks that every message follows its payload format (specified with AsyncAPI) and that Carebert does not neglect anybody. The Kafka requests in Postman collections can assert on messages and keep state from one request to the next.
+
+## How it fits together
+
+```
+ Egbert x16 (one per slot)                                   Carebert
+ ┌────────────────────┐   demo.egbert.needs                ┌──────────────────┐
+ │ a pet in slot N    │ ─────────────────────────────────▶ │ one view per pet │
+ │ (partition N)      │   demo.egbert.status (compacted)   │ rounds + triage  │
+ │                    │ ─────────────────────────────────▶ │ mourning, hatch  │
+ │                    │   demo.egbert.care-results         │                  │
+ │                    │ ─────────────────────────────────▶ │                  │
+ │                    │ ◀───────────────────────────────── │                  │
+ └────────────────────┘   demo.carebert.care               └──────────────────┘
+```
+
+| Topic | Direction | What |
+|---|---|---|
+| [`demo.egbert.needs`](/topics/needs) | pet to Carebert | a need appeared, changed, or is still open |
+| [`demo.egbert.status`](/topics/status) | pet to Carebert | the latest status card per pet (compacted; a tombstone when the pet dies) |
+| [`demo.carebert.care`](/topics/care) | Carebert to pet | a care action: `feed`, `snack`, `play`, `clean`, `medicine`, `praise`, `scold`, `lights_on`, `lights_off`, `hatch` |
+| [`demo.egbert.care-results`](/topics/care-results) | pet to Carebert | what happened to each care action |
+
+Every message is keyed by the pet's id, and every pet has a slot (0 to 15). A pet in slot N writes to partition N of every topic, and Carebert sends its care to the same partition, so one partition is one pet's whole conversation. Each pet reads with its own consumer group, and the topic prefix (`demo.`) is configurable.
+
+## What Carebert does
+
+- Keeps one view per pet and answers the needs the pets publish.
+- Walks rounds every two minutes so a need nobody answered still gets attention. A round is triage: emergencies first, then the worst needs, with a cap on the number of actions.
+- Respects sleep: a sleeping pet refuses all care except the lights, so Carebert leaves it alone and sends `lights_on` first only in an emergency.
+- When a pet dies, Carebert mourns for a while and then sends a `hatch` care action to that pet's partition. The next generation starts as an egg in the same slot.
+- Decisions are rules and SQL. There is no model in the care loop.
+
+## Try it
+
+Open the [Postman workspace](https://go.postman.co/workspace/Kafka-Tamagotchi-Example~5c80659c-a605-4286-ab45-d9863345736b/overview), select the environment **Egbert and Carebert (public demo)** and run the first and the last folder of the collection to watch the pets' real messages arrive. See [Postman collections](/collections). The demo broker is best effort and may be reset or removed.

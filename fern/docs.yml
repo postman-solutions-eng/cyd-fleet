@@ -1,0 +1,35 @@
+instances:
+  - url: kafka-tamagotchi.docs.buildwithfern.com
+title: Kafka Tamagotchi
+colors:
+  accent-primary:
+    light: '#A3124F'
+    dark: '#FF7AAE'
+  background:
+    light: '#FFFFFF'
+    dark: '#1B1326'
+layout:
+  searchbar-placement: header
+navbar-links:
+  - type: filled
+    text: Postman workspace
+    url: https://go.postman.co/workspace/Kafka-Tamagotchi-Example~5c80659c-a605-4286-ab45-d9863345736b/overview
+navigation:
+  - page: Overview
+    path: pages/overview.mdx
+    slug: overview
+  - page: Meet the pets
+    path: pages/pets.mdx
+  - section: Topics
+    contents:
+      - page: Needs
+        path: pages/topics/needs.mdx
+      - page: Status
+        path: pages/topics/status.mdx
+      - page: Care
+        path: pages/topics/care.mdx
+      - page: Care results
+        path: pages/topics/care-results.mdx
+  - page: Postman collections
+    path: pages/collections.mdx
+    slug: collections

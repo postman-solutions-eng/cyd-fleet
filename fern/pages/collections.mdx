@@ -1,0 +1,74 @@
+---
+title: Postman collections
+subtitle: Kafka requests, test assertions and state that moves from request to request
+---
+
+The [Kafka Tamagotchi Example workspace](https://go.postman.co/workspace/Kafka-Tamagotchi-Example~5c80659c-a605-4286-ab45-d9863345736b/overview) holds two collections with the same requests, four AsyncAPI specs (one per topic) and three environments.
+
+| Collection | What it is |
+|---|---|
+| Egbert and Carebert over Kafka | The requests, with Kafka consumers and producers, test assertions and values passed from one request to the next. |
+| Egbert and Carebert over Kafka - Schema Linked | The same requests with every message and topic linked to its AsyncAPI spec. Use it in the Postman app. |
+
+## What the collection does
+
+Run the folders in order: folder 1 stores the pet id that the other folders use.
+
+### 1 - Egbert publishes
+
+Reads what the pets publish: needs, care results, status snapshots and care actions. Read only. Works with the read-only login.
+
+- Care actions
+- Care results
+- Needs and pleas
+- Status snapshots
+
+### 2 - Postman as the caretaker
+
+Postman plays Carebert: sends care actions to a pet and reads Egbert's answers, including bad input (an unknown action, another pet's id, no pet id, a repeated action id). Needs a login that may write to the topics.
+
+- Read Egbert's answers
+- Read the wake-up answer
+- Send an action Egbert does not know
+- Send an action for another pet
+- Send an action without a pet id
+- Send feed
+- Send lights on (wake-up)
+- Send the same action again
+
+### 3 - Postman as Egbert
+
+Postman plays a pet: announces a need for a ghost pet and checks that Carebert reacts and that Egbert refuses the ghost. Needs a login that may write to the topics.
+
+- Announce a hungry ghost
+- Carebert reacts
+- Egbert refuses the ghost
+
+### 4 - The fleet
+
+Reads the fleet board and checks that every pet's messages sit on its own partition. Works with the read-only login.
+
+- Carebert sends care to each pet's partition
+- Needs sit on the pet's partition
+- Read only partition 0
+- Read the fleet board
+- Results sit on the pet's partition
+- Statuses sit on the pet's partition
+
+## Environments
+
+| Environment | Login | Use it for |
+|---|---|---|
+| Egbert and Carebert (public demo) | `reader` (read only) | Folders 1 and 4. The address and the read-only login are filled in, in the workspace. |
+| Egbert and Carebert (write) | `writer` | All folders. The password comes from the Postman Vault key `kafka-demo-writer-password`. |
+| Egbert and Carebert (admin) | `admin` | Everything, including creating topics. The password comes from the Postman Vault key `kafka-demo-admin-password`. |
+
+The write and admin logins are not published. Use your own Kafka broker with the four topics (see [How it fits together](/overview)) to run folders 2 and 3, and override the broker address and login in the environment.
+
+## Try it
+
+1. Open the [workspace](https://go.postman.co/workspace/Kafka-Tamagotchi-Example~5c80659c-a605-4286-ab45-d9863345736b/overview).
+2. Select the environment **Egbert and Carebert (public demo)**.
+3. Run folder **1 - Egbert publishes**, then **4 - The fleet**.
+
+The pets' real messages arrive, and the assertions check each message against its AsyncAPI contract. The demo broker is best effort and may be reset or removed.
