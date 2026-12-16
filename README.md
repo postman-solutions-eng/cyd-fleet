@@ -2,7 +2,9 @@
 
 The sixteen Tamagotchis of the [Carebert](https://github.com/postman-solutions-eng/astropet-care) demo on a
 **Cheap Yellow Display** (ESP32-2432S028, 2.8" touch screen). The board reads the Kafka topic
-`demo.egbert.status` directly. There is no bridge or server in between.
+`demo.egbert.status` directly.
+
+<img width="2556" height="1179" alt="kafka-tamagotchis" src="https://github.com/user-attachments/assets/d35f2541-8e38-424c-90d4-ea96830e583a" />
 
 - **Grid:** one tile per pet (slot 0 to 15), coloured by state (fine, asleep, hungry or sad, sick, dead), with a
   hunger and a happiness bar.
@@ -17,6 +19,8 @@ The sixteen Tamagotchis of the [Carebert](https://github.com/postman-solutions-e
 - **Play:** a mini-game. Twelve sparkles pop up and shrink away; catch 4 or more and a `play` is sent, catch 9 or more and a
   `praise` goes with it. Fewer than 4 sends nothing. The little `x` at the top right quits.
 - **Refresh:** every 15 seconds, and 2.5 seconds after a care message so you see its effect.
+
+<img width="2556" height="1179" alt="kafka-egbert" src="https://github.com/user-attachments/assets/f1ed17e3-ab91-4925-a8cd-030fe9b36a24" />
 
 ## How it works
 
