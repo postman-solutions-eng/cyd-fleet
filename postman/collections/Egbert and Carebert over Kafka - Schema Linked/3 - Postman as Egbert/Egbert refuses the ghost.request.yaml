@@ -1,0 +1,39 @@
+$kind: kafka-request
+description: |-
+  Reads the results topic: Egbert must refuse Carebert's care because the ghost is not his pet.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "demo.egbert.care-results"
+    schema:
+      source: specification
+      specificationId: ../postman/specs/Egbert care results/Egbert care results.yaml
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 20000
+  maxDurationMs: 90000
+messages: ./.resources/Egbert refuses the ghost.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const id = pm.collectionVariables.get("ghost_action_id");
+      const r = live.map((m) => m.value).find((x) => x.actionId === id);
+      pm.test("Egbert answered Carebert's care for the ghost", function () { pm.expect(r, "a result for " + id).to.not.equal(undefined); });
+      pm.test("he rejected it because the ghost is not his pet", function () { pm.expect(r.outcome).to.equal("REJECTED"); pm.expect(r.applied).to.equal(false); pm.expect(r.reason).to.match(/not the current pet/); });
+      pm.test("the result is linked to the need that started it", function () { pm.expect(r.needEventId).to.equal("pm-" + pm.collectionVariables.get("run_id") + "-need"); });
+order: 3000

@@ -1,0 +1,13 @@
+$kind: kafka-message
+topic: "demo.carebert.care"
+key:
+  contentType: text
+  content: "ghost-{{run_id}}"
+value:
+  contentType: json
+  content: '{"actionId": "pm-{{run_id}}-wrongpet", "action": "feed", "petId": "ghost-{{run_id}}", "reason": "Postman run {{run_id}}", "by": "Postman"}'
+partition: 0
+schema:
+  source: specification
+  specificationId: ../postman/specs/Carebert care/Carebert care.yaml
+order: 1000

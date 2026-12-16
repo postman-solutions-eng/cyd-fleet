@@ -1,0 +1,67 @@
+$kind: kafka-request
+description: |-
+  Reads the results topic and finds this run's five actions by their action ids.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "{{topic_prefix}}egbert.care-results"
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 20000
+  maxDurationMs: 90000
+messages: ./.resources/Read Egbert's answers.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const run = pm.collectionVariables.get("run_id");
+      const mine = (suffix) => live.map((m) => m.value).filter((r) => r.actionId === "pm-" + run + "-" + suffix);
+      pm.test("the feed was answered by Egbert, once, in his own voice", function () {
+        const rs = mine("feed");
+        pm.expect(rs.length, "answers to the feed (the duplicate is answered separately)").to.be.at.least(1);
+        const first = rs[0];
+        pm.expect(first.petId).to.equal(pm.collectionVariables.get("pet_id"));
+        pm.expect(first.action).to.equal("feed");
+        if (first.applied) { pm.expect(["OK", "UNNEEDED", "REFUSED", "FAILED"]).to.include(first.outcome); pm.expect(first.message).to.be.a("string").and.not.empty; }
+        else { pm.expect(["asleep", "dead", "egg", "noop"]).to.include(first.reason); }
+      });
+      pm.test("the same action id is applied only once: the second answer is a rejection", function () {
+        const rs = mine("feed");
+        pm.expect(rs.length, "two answers for one id").to.equal(2);
+        pm.expect(rs[1].outcome).to.equal("REJECTED");
+        pm.expect(rs[1].applied).to.equal(false);
+        pm.expect(rs[1].reason).to.match(/duplicate/);
+      });
+      pm.test("an unknown action is rejected and the reason names the allowed actions", function () {
+        const rs = mine("bad");
+        pm.expect(rs.length, "one answer").to.equal(1);
+        pm.expect(rs[0].outcome).to.equal("REJECTED");
+        pm.expect(rs[0].reason).to.match(/action must be one of/);
+      });
+      pm.test("an action for another pet is rejected", function () {
+        const rs = mine("wrongpet");
+        pm.expect(rs.length, "one answer").to.equal(1);
+        pm.expect(rs[0].outcome).to.equal("REJECTED");
+        pm.expect(rs[0].reason).to.match(/not the current pet/);
+      });
+      pm.test("an action without a pet id is rejected", function () {
+        const rs = mine("nopet");
+        pm.expect(rs.length, "one answer").to.equal(1);
+        pm.expect(rs[0].outcome).to.equal("REJECTED");
+        pm.expect(rs[0].reason).to.match(/petId is required/);
+      });
+order: 5000

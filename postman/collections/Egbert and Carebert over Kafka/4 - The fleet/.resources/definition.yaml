@@ -1,0 +1,6 @@
+$kind: collection
+description: |-
+  Egbert has brothers and sisters, all looked after by one Carebert. Every pet has a **slot** (0 to 15), and slot N is
+  **partition N** of every topic: a pet publishes on its own partition and reads only its own partition of the care topic.
+  These requests only read, so they are safe at any time. They read the fleet back and check that it is laid out that way.
+order: 400000

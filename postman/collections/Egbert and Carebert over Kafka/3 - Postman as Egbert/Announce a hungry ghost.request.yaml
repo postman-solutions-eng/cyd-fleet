@@ -1,0 +1,26 @@
+$kind: kafka-request
+description: |-
+  Publishes a critical `hungry` need for a pet that does not exist.
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Announce a hungry ghost.resources/messages
+scripts:
+  - type: beforeProduce
+    code: |-
+      pm.collectionVariables.set("now_iso", new Date().toISOString());
+      if (!pm.collectionVariables.get("run_id")) { pm.collectionVariables.set("run_id", Date.now().toString(36)); }
+  - type: afterProduce
+    code: |-
+      pm.test("the need is produced to the needs topic", function () { pm.expect(pm.response.error, "error").to.equal(undefined); pm.expect(pm.response.topic).to.match(/egbert\.needs$/); });
+order: 1000

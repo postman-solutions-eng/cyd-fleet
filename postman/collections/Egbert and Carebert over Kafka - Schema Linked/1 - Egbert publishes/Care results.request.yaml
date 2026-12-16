@@ -1,0 +1,60 @@
+$kind: kafka-request
+description: |-
+  Egbert's answer to every care action, from Carebert or anyone else, with an in-character message.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "demo.egbert.care-results"
+    schema:
+      source: specification
+      specificationId: ../postman/specs/Egbert care results/Egbert care results.yaml
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 30000
+  maxDurationMs: 120000
+messages: ./.resources/Care results.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const outcomes = ["OK", "UNNEEDED", "REFUSED", "FAILED", "NOOP", "WIN", "LOSS", "IGNORED", "REJECTED"];
+      pm.test("Egbert has answered at least one care action", function () { pm.expect(live.length, "records").to.be.above(0); });
+      pm.test("every result is keyed by its pet id and its header repeats the outcome", function () {
+        live.forEach((m) => { pm.expect(m.key).to.equal(m.value.petId); pm.expect(hdr(m, "event-type")).to.equal("care-result"); pm.expect(hdr(m, "outcome")).to.equal(m.value.outcome); });
+      });
+      pm.test("every result has the contract's shape", function () {
+        live.forEach((m) => {
+          const r = m.value;
+          pm.expect(r.actionId).to.be.a("string").and.not.empty;
+          pm.expect(r.applied).to.be.a("boolean");
+          pm.expect(outcomes).to.include(r.outcome);
+          pm.expect(r.pet.stage).to.be.a("string");
+          pm.expect(r.pet.hunger).to.be.within(0, 4);
+        });
+      });
+      pm.test("an action is applied exactly when the outcome says so", function () {
+        live.forEach((m) => { const r = m.value; pm.expect(r.applied).to.equal(!["IGNORED", "REJECTED"].includes(r.outcome)); });
+      });
+      pm.test("a result that was not applied says why", function () {
+        live.filter((m) => !m.value.applied).forEach((m) => pm.expect(m.value.reason, m.value.actionId).to.be.a("string").and.not.empty);
+      });
+      pm.test("Egbert answers in his own voice", function () {
+        const said = live.filter((m) => m.value.applied && m.value.message !== undefined);
+        pm.expect(said.length, "applied results with a message").to.be.above(0);
+        said.forEach((m) => pm.expect(m.value.message).to.be.a("string").and.not.empty);
+      });
+order: 3000

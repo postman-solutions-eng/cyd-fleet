@@ -1,0 +1,5 @@
+$kind: collection
+description: |-
+  Postman sends care actions to Egbert the way Carebert does, then reads his answers. Needs `pet_id` from folder 1.
+  The first request creates the run id that makes every action id unique.
+order: 200000

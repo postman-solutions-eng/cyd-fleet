@@ -1,0 +1,50 @@
+$kind: kafka-request
+description: |-
+  Reads the results topic and finds the answer to this run's lights-on action. The light can always be touched; what it does depends on the pet: a sick, starving or very dirty sleeper wakes, a dead pet answers that it is gone.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "{{topic_prefix}}egbert.care-results"
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 20000
+  maxDurationMs: 90000
+messages: ./.resources/Read the wake-up answer.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const run = pm.collectionVariables.get("run_id");
+      const rs = live.map((m) => m.value).filter((r) => r.actionId === "pm-" + run + "-wake");
+      pm.test("Egbert answered the lights-on action, once", function () { pm.expect(rs.length, "answers").to.equal(1); });
+      const r = rs[0];
+      if (r) {
+        pm.test("the answer is for the current pet and names the action", function () { pm.expect(r.petId).to.equal(pm.collectionVariables.get("pet_id")); pm.expect(r.action).to.equal("lights_on"); });
+        if (r.pet.stage === "DEAD" || r.pet.stage === "EGG") {
+          pm.test("a dead pet or an egg cannot be woken: the action is ignored and says why", function () {
+            pm.expect(r.applied).to.equal(false); pm.expect(r.outcome).to.equal("IGNORED"); pm.expect(r.reason).to.be.oneOf(["dead", "egg"]);
+          });
+        } else {
+          const emergency = r.pet.sick || r.pet.hunger === 0 || r.pet.poop >= 4;
+          pm.test("the light can always be switched on, asleep or not", function () { pm.expect(r.applied).to.equal(true); pm.expect(r.outcome).to.equal("OK"); pm.expect(r.pet.lightOn).to.equal(true); });
+          if (emergency) {
+            pm.test("in an emergency (sick, starving or very dirty) the light wakes him: he is awake and care can reach him", function () { pm.expect(r.pet.asleep).to.equal(false); });
+          }
+          pm.test("he answers in his own words", function () { pm.expect(r.message).to.be.a("string").and.not.empty; });
+        }
+      }
+order: 7000

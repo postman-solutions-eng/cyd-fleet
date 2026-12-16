@@ -1,0 +1,10 @@
+$kind: kafka-message
+topic: "demo.carebert.care"
+key:
+  contentType: text
+  content: "nobody"
+value:
+  contentType: json
+  content: '{"actionId": "pm-{{run_id}}-nopet", "action": "feed", "reason": "Postman run {{run_id}}", "by": "Postman"}'
+partition: 0
+order: 1000

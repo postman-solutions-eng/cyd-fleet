@@ -1,0 +1,105 @@
+asyncapi: '3.0.0'
+info:
+  title: Egbert needs (Egbert and Carebert)
+  version: '1.0.0'
+  description: |
+    What Egbert, a virtual pet, needs. Egbert publishes a record when a need appears or changes and again as a
+    reminder when nobody has attended to it. Carebert reads it and answers on `carebert.care`. The record
+    carries a `plea`: the need in Egbert's own words, written by his voice layer.
+servers:
+  kafka:
+    host: "{{kafka_bootstrap}}"
+    protocol: kafka-secure
+    description: The demo Kafka broker (SASL_SSL, PLAIN, self-signed certificate).
+    security:
+      - $ref: '#/components/securitySchemes/saslPlain'
+channels:
+  egbert_needs:
+    address: "demo.egbert.needs"
+    description: 16 partitions, one per pet - partition N holds the pet in slot N. 72 hours retention.
+    messages:
+      Need:
+        $ref: '#/components/messages/Need'
+operations:
+  announceNeed:
+    action: send
+    channel:
+      $ref: '#/channels/egbert_needs'
+    summary: Egbert announces a need (the deployed agent; the collection also does it for a ghost pet)
+  receiveNeed:
+    action: receive
+    channel:
+      $ref: '#/channels/egbert_needs'
+    summary: Carebert and the collection read the needs
+components:
+  securitySchemes:
+    saslPlain:
+      type: plain
+      description: SASL PLAIN over TLS with the shared demo user.
+  messages:
+    Need:
+      name: Need
+      title: Egbert needs something
+      contentType: application/json
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The pet id, a UUID. Records of one pet stay in one partition, in order.
+            examples:
+              - 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+      payload:
+        $ref: '#/components/schemas/NeedPayload'
+      examples:
+        - name: example
+          payload:
+            eventId: 2f8d0f9e-7d3c-4a45-9d57-6a2c1c1f0a11
+            petId: 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+            petName: Egbert
+            generation: 1
+            need: hungry
+            severity: 2
+            hearts: {hunger: 1, happiness: 3}
+            poop: 0
+            sick: false
+            asleep: false
+            lightOn: true
+            stage: CHILD
+            tick: 214
+            reminder: false
+            plea: My stomach just filed a formal complaint.
+            at: '2026-11-25T16:25:14.000Z'
+  schemas:
+    NeedPayload:
+      type: object
+      additionalProperties: false
+      required: [eventId, petId, petName, generation, need, severity, hearts, poop, sick, asleep, lightOn, stage, tick, reminder, at]
+      properties:
+        eventId: {type: string, minLength: 1, description: Unique id of this announcement; care actions point back at it as needEventId.}
+        petId: {type: string, minLength: 1}
+        petName: {type: string}
+        generation: {type: integer, minimum: 1}
+        need:
+          type: string
+          enum: [hungry, bored, dirty, sick, sleepy, dead]
+        severity:
+          type: integer
+          enum: [1, 2, 3]
+          description: 1 mild, 2 urgent, 3 critical. For hungry and bored it is 3 minus the hearts left.
+        hearts:
+          type: object
+          additionalProperties: false
+          required: [hunger, happiness]
+          properties:
+            hunger: {type: integer, minimum: 0, maximum: 4}
+            happiness: {type: integer, minimum: 0, maximum: 4}
+        poop: {type: integer, minimum: 0, maximum: 4}
+        sick: {type: boolean}
+        asleep: {type: boolean}
+        lightOn: {type: boolean}
+        stage: {type: string, enum: [EGG, BABY, CHILD, TEEN, ADULT, SENIOR, DEAD]}
+        tick: {type: integer, minimum: 0}
+        reminder: {type: boolean, description: True when the same need is announced again because nobody attended to it.}
+        plea: {type: string, minLength: 1, maxLength: 400, description: Egbert's own words for the need.}
+        slot: {type: integer, minimum: 0, maximum: 15, description: The pet's slot in the fleet. It is also the partition this pet uses on every topic. Absent for the first Egbert (slot 0).}
+        at: {type: string, format: date-time}

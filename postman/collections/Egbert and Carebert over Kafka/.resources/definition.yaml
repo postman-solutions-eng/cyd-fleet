@@ -1,0 +1,23 @@
+$kind: collection
+description: |-
+  Tests for **Egbert** (a virtual pet) and **Carebert** (his caretaker), two Astropods agents that talk to
+  each other only over Kafka. This is the variant for the CLI and CI: no message carries a schema link. The sibling
+  `... - Schema Linked` collection, with every message linked to a spec, is for the app.
+
+  **Environment:** `Egbert and Carebert (public demo)`. Set `kafka_bootstrap` and `kafka_password` (see the
+  README of the repo this workspace is linked to); the other values are filled in. For the CLI pass it with `--env-var`.
+
+  **Run everything**, in order (folder 1 sets the pet id the others use):
+
+  ```
+  postman collection run "postman/collections/Egbert and Carebert over Kafka" \
+    -e "postman/environments/Egbert and Carebert (public demo).environment.yaml" \
+    --env-var "kafka_password=$KAFKA_PASSWORD" --no-report-events
+  ```
+
+  1. **Egbert publishes**: reads the topics and checks every record against the contract.
+  2. **Postman as the caretaker**: sends care actions to Egbert, valid and invalid, and checks his answers.
+  3. **Postman as Egbert**: announces a hungry ghost pet and checks that Carebert reacts and Egbert refuses.
+  4. **The fleet**: reads the board of all the pets and checks that each one lives on its own partition (read only).
+
+  Folders 2 and 3 write to the demo topics, so they need a user that may produce (the read-only `reader` cannot: use your own broker). Carebert's statistics count the ghost pet in folder 3.

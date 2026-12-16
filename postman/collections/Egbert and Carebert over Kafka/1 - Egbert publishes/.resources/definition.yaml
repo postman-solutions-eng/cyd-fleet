@@ -1,0 +1,5 @@
+$kind: collection
+description: |-
+  Reads what Egbert has published so far and checks every record against the contract. Run this folder first:
+  it stores the pet id (`pet_id`) that folders 2 and 3 use.
+order: 100000

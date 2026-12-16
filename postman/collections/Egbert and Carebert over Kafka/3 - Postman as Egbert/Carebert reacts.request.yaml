@@ -1,0 +1,39 @@
+$kind: kafka-request
+description: |-
+  Reads the care topic and finds the action Carebert sent for the ghost's need (it points back at the need by `needEventId`).
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "{{topic_prefix}}carebert.care"
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 20000
+  maxDurationMs: 90000
+messages: ./.resources/Carebert reacts.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const run = pm.collectionVariables.get("run_id");
+      const reply = live.find((m) => m.value && m.value.needEventId === "pm-" + run + "-need");
+      pm.test("Carebert answered the ghost's need", function () { pm.expect(reply, "an action for needEventId pm-" + run + "-need").to.not.equal(undefined); });
+      const c = reply.value;
+      pm.collectionVariables.set("ghost_action_id", c.actionId);
+      pm.test("he fed it: a critical hunger is answered with feed", function () { pm.expect(c.action).to.equal("feed"); pm.expect(c.reason).to.match(/hungry \(critical, from event\)/); });
+      pm.test("the action is for the ghost and signed by Carebert", function () { pm.expect(c.petId).to.equal("ghost-" + run); pm.expect(c.by).to.equal("Carebert"); pm.expect(reply.key).to.equal("ghost-" + run); });
+      pm.test("the headers repeat the action and the need", function () { pm.expect(hdr(reply, "action")).to.equal("feed"); pm.expect(hdr(reply, "need")).to.equal("hungry"); });
+order: 2000

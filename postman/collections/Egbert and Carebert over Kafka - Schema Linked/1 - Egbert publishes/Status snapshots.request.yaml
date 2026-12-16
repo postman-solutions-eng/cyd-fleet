@@ -1,0 +1,69 @@
+$kind: kafka-request
+description: |-
+  The compacted status topic: one status card per change, keyed by the pet id. The newest record is the pet that is alive now.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "demo.egbert.status"
+    schema:
+      source: specification
+      specificationId: ../postman/specs/Egbert status/Egbert status.yaml
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 12000
+  maxDurationMs: 60000
+messages: ./.resources/Status snapshots.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      pm.test("Egbert has published a status record (a card, or the tombstone of a pet that died)", function () { pm.expect(recs.length, "records").to.be.above(0); });
+      pm.test("every status is keyed by its own pet id and tagged with the event type", function () {
+        live.forEach((m) => { pm.expect(m.key).to.equal(m.value.petId); pm.expect(hdr(m, "event-type")).to.equal("status"); });
+      });
+      pm.test("every status has the contract's shape and ranges", function () {
+        live.forEach((m) => {
+          const s = m.value;
+          pm.expect(["EGG", "BABY", "CHILD", "TEEN", "ADULT", "SENIOR", "DEAD"]).to.include(s.stage);
+          ["hunger", "happiness", "poop"].forEach((k) => pm.expect(s[k], k).to.be.within(0, 4));
+          pm.expect(s.discipline).to.be.within(0, 100);
+          pm.expect(s.weight).to.be.within(5, 99);
+          ["sick", "asleep", "lightOn"].forEach((k) => pm.expect(s[k], k).to.be.a("boolean"));
+          pm.expect(s.generation).to.be.a("number").above(0);
+          pm.expect(Number.isNaN(Date.parse(s.at)), "at is a date").to.equal(false);
+          if (s.slot !== undefined) pm.expect(s.slot, "slot").to.be.a("number").within(0, 15);
+        });
+      });
+      // The topic is compacted and keyed by pet id. A pet that died leaves only its tombstone (null value).
+      const tombstones = recs.filter((m) => m.value === null || m.value === undefined);
+      if (live.length > 0) {
+        // The folders after this one care for the original Egbert, slot 0 (partition 0). With a fleet the
+        // newest record can be any pet, so choose the one in slot 0; without one, the newest.
+        const inSlot0 = live.map((m) => m.value).filter((s) => (s.slot === undefined ? 0 : s.slot) === 0);
+        const last = inSlot0.length > 0 ? inSlot0[inSlot0.length - 1] : live[live.length - 1].value;
+        pm.collectionVariables.set("pet_id", last.petId);
+        pm.collectionVariables.set("pet_name", last.name);
+        pm.test("a status names the pet the other folders will care for", function () { pm.expect(last.petId).to.be.a("string").and.not.empty; });
+      } else {
+        const gone = tombstones[tombstones.length - 1];
+        pm.test("no pet is alive: the only record is the tombstone of the pet that died", function () {
+          pm.expect(gone, "a tombstone").to.not.equal(undefined);
+          pm.expect(gone.key).to.be.a("string").and.not.empty;
+        });
+        if (gone) { pm.collectionVariables.set("pet_id", gone.key); pm.collectionVariables.unset("pet_name"); }
+      }
+order: 1000

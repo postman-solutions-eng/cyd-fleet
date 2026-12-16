@@ -1,0 +1,22 @@
+$kind: kafka-request
+description: |-
+  The same actionId a second time. Egbert applies an action only once.
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Send the same action again.resources/messages
+scripts:
+  - type: afterProduce
+    code: |-
+      pm.test("the duplicate is produced", function () { pm.expect(pm.response.error, "error").to.equal(undefined); });
+order: 2000

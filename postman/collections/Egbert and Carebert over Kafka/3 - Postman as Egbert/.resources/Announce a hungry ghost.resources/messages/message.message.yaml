@@ -1,0 +1,19 @@
+$kind: kafka-message
+topic: "{{topic_prefix}}egbert.needs"
+key:
+  contentType: text
+  content: "ghost-{{run_id}}"
+value:
+  contentType: json
+  content: '{"eventId": "pm-{{run_id}}-need", "petId": "ghost-{{run_id}}", "petName": "Ghost", "generation": 1, "need": "hungry", "severity": 3, "hearts": {"hunger": 0, "happiness": 3}, "poop": 0, "sick": false, "asleep": false, "lightOn": true, "stage": "CHILD", "tick": 1, "reminder": false, "plea": "I am a ghost and I am STILL hungry.", "at": "{{now_iso}}"}'
+headers:
+  - key: event-type
+    value: "need"
+  - key: need
+    value: "hungry"
+  - key: severity
+    value: "3"
+  - key: generation
+    value: "1"
+partition: 0
+order: 1000

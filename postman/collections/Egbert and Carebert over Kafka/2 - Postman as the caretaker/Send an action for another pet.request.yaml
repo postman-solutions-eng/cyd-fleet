@@ -1,0 +1,22 @@
+$kind: kafka-request
+description: |-
+  A valid action addressed to a pet that is not the current one.
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Send an action for another pet.resources/messages
+scripts:
+  - type: afterProduce
+    code: |-
+      pm.test("the wrong-pet action is produced", function () { pm.expect(pm.response.error, "error").to.equal(undefined); });
+order: 4000

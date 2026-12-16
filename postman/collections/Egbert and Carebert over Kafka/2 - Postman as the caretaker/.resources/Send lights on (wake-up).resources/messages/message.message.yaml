@@ -1,0 +1,10 @@
+$kind: kafka-message
+topic: "{{topic_prefix}}carebert.care"
+key:
+  contentType: text
+  content: "{{pet_id}}"
+value:
+  contentType: json
+  content: '{"actionId": "pm-{{run_id}}-wake", "action": "lights_on", "petId": "{{pet_id}}", "by": "Postman", "reason": "Postman run {{run_id}}: emergency wake-up"}'
+partition: 0
+order: 1000

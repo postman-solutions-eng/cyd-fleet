@@ -1,0 +1,44 @@
+$kind: kafka-request
+description: |-
+  Reads the results topic. A pet answers on its own partition, so one pet's answers are never mixed into another's.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "demo.egbert.care-results"
+    schema:
+      source: specification
+      specificationId: ../postman/specs/Egbert care results/Egbert care results.yaml
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 30000
+  maxDurationMs: 120000
+messages: ./.resources/Results sit on the pet's partition.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const slotOf = (v) => (v && v.slot !== undefined ? v.slot : 0);
+      const mine = recs.filter((m) => m.value !== null && m.value !== undefined && m.value.slot !== undefined);
+      pm.test("every record that names a slot is on that partition", function () {
+        mine.forEach((m) => pm.expect(m.partition, (m.value.name || m.value.petName || m.key) + " (slot " + m.value.slot + ")").to.equal(m.value.slot));
+      });
+      pm.test("one pet, one partition: every record of a pet id is on the same partition", function () {
+        const seen = {};
+        recs.filter((m) => m.key).forEach((m) => { (seen[m.key] = seen[m.key] || new Set()).add(m.partition); });
+        Object.keys(seen).forEach((k) => pm.expect(seen[k].size, k + " is on partitions " + [...seen[k]].join(",")).to.equal(1));
+      });
+order: 4000

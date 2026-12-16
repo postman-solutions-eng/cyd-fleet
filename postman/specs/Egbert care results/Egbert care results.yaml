@@ -1,0 +1,93 @@
+asyncapi: '3.0.0'
+info:
+  title: Egbert care results (Egbert and Carebert)
+  version: '1.0.0'
+  description: |
+    Egbert's answer to every care action, including rejections. `applied` says whether the action reached the pet;
+    `outcome` says how it went; `message` is Egbert's reply in his own voice.
+servers:
+  kafka:
+    host: "{{kafka_bootstrap}}"
+    protocol: kafka-secure
+    description: The demo Kafka broker (SASL_SSL, PLAIN, self-signed certificate).
+    security:
+      - $ref: '#/components/securitySchemes/saslPlain'
+channels:
+  egbert_care_results:
+    address: "demo.egbert.care-results"
+    description: 16 partitions, one per pet - a pet answers on the partition of its slot. 72 hours retention.
+    messages:
+      CareResult:
+        $ref: '#/components/messages/CareResult'
+operations:
+  answerCare:
+    action: send
+    channel:
+      $ref: '#/channels/egbert_care_results'
+    summary: Egbert answers a care action
+  receiveAnswer:
+    action: receive
+    channel:
+      $ref: '#/channels/egbert_care_results'
+    summary: Carebert and the collection read the answers
+components:
+  securitySchemes:
+    saslPlain:
+      type: plain
+      description: SASL PLAIN over TLS with the shared demo user.
+  messages:
+    CareResult:
+      name: CareResult
+      title: Egbert answers a care action
+      contentType: application/json
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The pet id of the pet that answered (the current pet, also for rejections).
+            examples:
+              - 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+      payload:
+        $ref: '#/components/schemas/CareResultPayload'
+      examples:
+        - name: example
+          payload:
+            actionId: 6c1f55e0-1b2d-4d0a-8d5e-3f2a8a9b7c10
+            needEventId: 2f8d0f9e-7d3c-4a45-9d57-6a2c1c1f0a11
+            petId: 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+            action: feed
+            applied: true
+            outcome: OK
+            reason: hungry (urgent, from event)
+            message: "om nom. thank you, Carebert!"
+            pet: {stage: CHILD, hunger: 4, happiness: 3, poop: 0, sick: false, asleep: false, lightOn: true}
+            at: '2026-11-25T16:25:14.400Z'
+  schemas:
+    CareResultPayload:
+      type: object
+      additionalProperties: false
+      required: [actionId, petId, action, applied, outcome, pet, at]
+      properties:
+        actionId: {type: string, minLength: 1, description: The actionId from the care message, or "unknown" when it could not be read.}
+        needEventId: {type: string}
+        petId: {type: string}
+        action: {type: string, description: The action asked for, or "unknown" for an unreadable message.}
+        applied: {type: boolean, description: True when the action reached the pet (not IGNORED or REJECTED).}
+        outcome:
+          type: string
+          enum: [OK, UNNEEDED, REFUSED, FAILED, NOOP, WIN, LOSS, IGNORED, REJECTED]
+        reason: {type: string, description: Why it was not applied (asleep, dead, egg, noop, duplicate actionId, ...), or the sender's reason.}
+        message: {type: string, minLength: 1, description: Egbert's reply, in character.}
+        pet:
+          type: object
+          additionalProperties: false
+          required: [stage, hunger, happiness, poop, sick, asleep, lightOn]
+          properties:
+            stage: {type: string}
+            hunger: {type: integer, minimum: 0, maximum: 4}
+            happiness: {type: integer, minimum: 0, maximum: 4}
+            poop: {type: integer, minimum: 0, maximum: 4}
+            sick: {type: boolean}
+            asleep: {type: boolean}
+            lightOn: {type: boolean}
+        at: {type: string, format: date-time}

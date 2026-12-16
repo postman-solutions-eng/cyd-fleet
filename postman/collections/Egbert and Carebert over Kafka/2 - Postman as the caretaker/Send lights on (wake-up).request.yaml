@@ -1,0 +1,22 @@
+$kind: kafka-request
+description: |-
+  Lights on, the way Carebert wakes a sleeping Egbert in an emergency. A sleeping pet refuses all care except the lights; lights on wakes him only when he is sick, starving or very dirty, otherwise he sleeps on. At night this does what Carebert does; by day it only turns the light on.
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Send lights on (wake-up).resources/messages
+scripts:
+  - type: afterProduce
+    code: |-
+      pm.test("lights on is produced to the care topic", function () { pm.expect(pm.response.error, "error").to.equal(undefined); pm.expect(pm.response.topic).to.match(/carebert\.care$/); });
+order: 6000

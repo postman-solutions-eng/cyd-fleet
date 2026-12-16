@@ -29,6 +29,20 @@ current card. [`kafka_mini.h`](kafka_mini.h) is a minimal Kafka client (SASL PLA
 the last record of all 16 partitions in one request and sends the care messages. The connection is TLS, pinned to the broker's self-signed
 certificate in [`broker_cert.h`](broker_cert.h). The network runs in its own task, so the touch screen stays responsive.
 
+## Postman collections
+
+The same topics are also covered by Postman Kafka collections, so you can read the pets' status, play Carebert or play a pet
+without any hardware:
+
+- **Public workspace:** [Kafka Tamagotchi Example](https://go.postman.co/workspace/Kafka-Tamagotchi-Example~5c80659c-a605-4286-ab45-d9863345736b/overview)
+  (collections, AsyncAPI specs and environments you can run; the read-only login is already filled in)
+- **In this repo:** [`postman/`](postman) holds copies of the two collections
+  ([`Egbert and Carebert over Kafka`](postman/collections/Egbert%20and%20Carebert%20over%20Kafka) and the
+  [schema-linked variant](postman/collections/Egbert%20and%20Carebert%20over%20Kafka%20-%20Schema%20Linked)), the three
+  [environments](postman/environments) and the four [AsyncAPI specs](postman/specs). [`postman/README.md`](postman/README.md)
+  shows how to run them with the Postman CLI. They come from the
+  [Carebert repo](https://github.com/postman-solutions-eng/astropet-care).
+
 ## Build and flash
 
 You need a WiFi network with internet access (2.4 GHz; a phone hotspot works), a USB cable, and `arduino-cli` with the

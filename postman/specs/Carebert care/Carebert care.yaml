@@ -1,0 +1,78 @@
+asyncapi: '3.0.0'
+info:
+  title: Carebert care (Egbert and Carebert)
+  version: '1.0.0'
+  description: |
+    A care action for Egbert. Carebert sends one when it sees a need; anyone else may send one too. Egbert applies it
+    through the same code as chat, credits the sender in his who-cares list and answers on `egbert.care-results`.
+    An `actionId` is applied once: sending it again is answered with a rejection.
+servers:
+  kafka:
+    host: "{{kafka_bootstrap}}"
+    protocol: kafka-secure
+    description: The demo Kafka broker (SASL_SSL, PLAIN, self-signed certificate).
+    security:
+      - $ref: '#/components/securitySchemes/saslPlain'
+channels:
+  carebert_care:
+    address: "demo.carebert.care"
+    description: 16 partitions, one per pet. Carebert sends each pet's care to the partition of that pet's slot, so only that pet reads it. 72 hours retention.
+    messages:
+      Care:
+        $ref: '#/components/messages/Care'
+operations:
+  sendCare:
+    action: send
+    channel:
+      $ref: '#/channels/carebert_care'
+    summary: Carebert (or the collection) asks Egbert to do something
+  receiveCare:
+    action: receive
+    channel:
+      $ref: '#/channels/carebert_care'
+    summary: Egbert applies the action
+components:
+  securitySchemes:
+    saslPlain:
+      type: plain
+      description: SASL PLAIN over TLS with the shared demo user.
+  messages:
+    Care:
+      name: Care
+      title: Care for Egbert
+      contentType: application/json
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The pet id the action is for. A care action for another pet is rejected.
+            examples:
+              - 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+      payload:
+        $ref: '#/components/schemas/CarePayload'
+      examples:
+        - name: example
+          payload:
+            actionId: 6c1f55e0-1b2d-4d0a-8d5e-3f2a8a9b7c10
+            action: feed
+            petId: 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+            needEventId: 2f8d0f9e-7d3c-4a45-9d57-6a2c1c1f0a11
+            reason: hungry (urgent, from event)
+            by: Carebert
+            at: '2026-11-25T16:25:14.200Z'
+  schemas:
+    CarePayload:
+      type: object
+      additionalProperties: false
+      required: [actionId, action, petId]
+      properties:
+        actionId: {type: string, minLength: 1, maxLength: 80, description: Unique id; Egbert applies each id once.}
+        action:
+          type: string
+          enum: [feed, snack, play, clean, medicine, praise, scold, lights_on, lights_off, hatch]
+          description: hatch is only for a dead pet. It starts the next generation (an egg) in the same slot, and is ignored while the pet lives.
+        petId: {type: string, minLength: 1, description: The pet this care is for. Required; Egbert rejects care for any other pet and care that is more than a few minutes old.}
+        needEventId: {type: string, description: The need event this action answers.}
+        reason: {type: string}
+        by: {type: string, minLength: 1, description: Who is caring; shown in the who-cares leaderboard. Defaults to carebert.}
+        at: {type: string, format: date-time}

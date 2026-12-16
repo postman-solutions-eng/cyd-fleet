@@ -1,0 +1,48 @@
+$kind: kafka-request
+description: |-
+  The compacted status topic is the fleet board: the latest status of every pet, one record per pet id, and the tombstone of every pet that died. Compaction is lazy, so the request keeps only the last record per key itself.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "demo.egbert.status"
+    schema:
+      source: specification
+      specificationId: ../postman/specs/Egbert status/Egbert status.yaml
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 12000
+  maxDurationMs: 60000
+messages: ./.resources/Read the fleet board.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const slotOf = (v) => (v && v.slot !== undefined ? v.slot : 0);
+      const latest = new Map();
+      recs.forEach((m) => latest.set(m.key, m.value === undefined ? null : m.value));
+      const pets = [...latest.values()].filter((v) => v !== null);
+      pm.test("there is a board: at least one pet alive, or the tombstone of one that died", function () { pm.expect(latest.size, "pet ids on the board").to.be.above(0); });
+      pm.test("every live pet is keyed by its own pet id", function () { [...latest.entries()].forEach(([k, v]) => { if (v !== null) pm.expect(v.petId).to.equal(k); }); });
+      pm.test("every pet lives in a slot that is a partition of the topics (0 to 15)", function () { pets.forEach((p) => pm.expect(slotOf(p), p.name).to.be.within(0, 15)); });
+      pm.test("no two living pets share a slot", function () {
+        const slots = pets.map(slotOf);
+        pm.expect(new Set(slots).size, "distinct slots among " + slots.length + " living pets").to.equal(slots.length);
+      });
+      const bySlot = {};
+      pets.forEach((p) => { bySlot[p.petId] = slotOf(p); });
+      pm.collectionVariables.set("fleet", JSON.stringify(bySlot));
+order: 1000

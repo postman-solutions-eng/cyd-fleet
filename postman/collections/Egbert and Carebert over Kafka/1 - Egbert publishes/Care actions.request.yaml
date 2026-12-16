@@ -1,0 +1,48 @@
+$kind: kafka-request
+description: |-
+  Everything sent on the care topic so far (by Carebert or by this collection).
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "{{topic_prefix}}carebert.care"
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 30000
+  maxDurationMs: 120000
+messages: ./.resources/Care actions.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const actions = ["feed", "snack", "play", "clean", "medicine", "praise", "scold", "lights_on", "lights_off", "hatch"];
+      pm.test("care actions have been sent", function () { pm.expect(live.length, "records").to.be.above(0); });
+      pm.test("every care action is well formed (or is one of this collection's deliberate bad messages)", function () {
+        live.forEach((m) => {
+          const c = m.value;
+          if (c === null || typeof c !== "object" || typeof c.actionId !== "string") return;
+          if (/^pm-.*-bad$/.test(c.actionId)) { pm.expect(actions).to.not.include(c.action); return; }
+          pm.expect(actions).to.include(c.action);
+          pm.expect(c.by).to.be.a("string").and.not.empty;
+          if (c.at !== undefined) pm.expect(Number.isNaN(Date.parse(c.at)), "at is a date").to.equal(false);
+        });
+      });
+      pm.test("Carebert's care points back at the need it answers", function () {
+        const cb = live.filter((m) => m.value && m.value.by === "Carebert" && m.value.needEventId);
+        pm.expect(cb.length, "Carebert actions that answer an event").to.be.above(0);
+        cb.forEach((m) => pm.expect(hdr(m, "action")).to.equal(m.value.action));
+      });
+order: 4000

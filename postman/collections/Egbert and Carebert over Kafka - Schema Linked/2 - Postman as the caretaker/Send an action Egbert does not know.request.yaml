@@ -1,0 +1,22 @@
+$kind: kafka-request
+description: |-
+  An action that is not in the contract (`dance`). Egbert must answer with a rejection, not ignore it.
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Send an action Egbert does not know.resources/messages
+scripts:
+  - type: afterProduce
+    code: |-
+      pm.test("the invalid action is produced (Kafka accepts any bytes)", function () { pm.expect(pm.response.error, "error").to.equal(undefined); });
+order: 3000

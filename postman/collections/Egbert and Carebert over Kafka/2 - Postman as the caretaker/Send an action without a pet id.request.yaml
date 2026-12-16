@@ -1,0 +1,22 @@
+$kind: kafka-request
+description: |-
+  Care that does not say which pet it is for. Egbert must reject it: an action that belongs to no pet could land on whichever pet is alive when it is read.
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Send an action without a pet id.resources/messages
+scripts:
+  - type: afterProduce
+    code: |-
+      pm.test("the pet-less action is produced", function () { pm.expect(pm.response.error, "error").to.equal(undefined); });
+order: 4500

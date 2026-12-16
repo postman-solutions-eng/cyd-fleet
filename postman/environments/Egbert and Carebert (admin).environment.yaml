@@ -1,0 +1,29 @@
+name: Egbert and Carebert (admin)
+values:
+  - key: kafka_bootstrap
+    value: 52.8.116.28:9094
+    type: default
+    enabled: true
+    description: >-
+      Bootstrap server (host:port) of the public demo broker (SASL_SSL, self-signed certificate). To use your own broker,
+      change it, and for a plain local broker switch secureConnection and the SASL auth off in the requests.
+  - key: kafka_user
+    value: admin
+    type: default
+    enabled: true
+    description: SASL PLAIN user that may also create topics and grow partitions (what the agents use at startup).
+  - key: kafka_password
+    value: "{{vault:kafka-demo-admin-password}}"
+    type: default
+    enabled: true
+    description: >-
+      SASL PLAIN password of `admin`. It is read from the Postman Vault key `kafka-demo-admin-password`: create that key in your local
+      vault with the password. The password is never stored in this file.
+  - key: topic_prefix
+    value: demo.
+    type: default
+    enabled: true
+    description: >-
+      Prefix of every topic name. The deployed agents use `demo.`, so the topics are `demo.egbert.needs`,
+      `demo.carebert.care`, `demo.egbert.care-results` and `demo.egbert.status`. Change it, and the agents'
+      KAFKA_TOPIC_PREFIX, to keep several demos apart on one broker.

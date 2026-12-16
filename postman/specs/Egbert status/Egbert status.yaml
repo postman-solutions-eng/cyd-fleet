@@ -1,0 +1,92 @@
+asyncapi: '3.0.0'
+info:
+  title: Egbert status (Egbert and Carebert)
+  version: '1.0.0'
+  description: |
+    Egbert's latest status card. The topic is compacted: only the newest record per pet id is kept, so a new reader
+    learns the current state by reading it from the start. A tombstone (a record with no value) replaces the card
+    when the pet dies.
+servers:
+  kafka:
+    host: "{{kafka_bootstrap}}"
+    protocol: kafka-secure
+    description: The demo Kafka broker (SASL_SSL, PLAIN, self-signed certificate).
+    security:
+      - $ref: '#/components/securitySchemes/saslPlain'
+channels:
+  egbert_status:
+    address: "demo.egbert.status"
+    description: 16 partitions, one per pet - partition N holds the pet in slot N. 72 hours retention, compacted (latest record per pet id wins).
+    messages:
+      Status:
+        $ref: '#/components/messages/Status'
+operations:
+  publishStatus:
+    action: send
+    channel:
+      $ref: '#/channels/egbert_status'
+    summary: Egbert publishes his status whenever it changes
+  receiveStatus:
+    action: receive
+    channel:
+      $ref: '#/channels/egbert_status'
+    summary: Carebert keeps the latest card and walks its rounds from it
+components:
+  securitySchemes:
+    saslPlain:
+      type: plain
+      description: SASL PLAIN over TLS with the shared demo user.
+  messages:
+    Status:
+      name: Status
+      title: Egbert status card
+      contentType: application/json
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The pet id. A record with this key and no value means the pet died.
+            examples:
+              - 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+      payload:
+        $ref: '#/components/schemas/StatusPayload'
+      examples:
+        - name: example
+          payload:
+            petId: 87fd8ba6-bb77-4a06-ba5d-f76e5e71ae60
+            name: Egbert
+            generation: 1
+            stage: CHILD
+            breed: null
+            hunger: 4
+            happiness: 3
+            discipline: 10
+            weight: 12
+            poop: 0
+            sick: false
+            asleep: false
+            lightOn: true
+            ageTicks: 214
+            at: '2026-11-25T16:25:14.000Z'
+  schemas:
+    StatusPayload:
+      type: object
+      additionalProperties: false
+      required: [petId, name, generation, stage, breed, hunger, happiness, discipline, weight, poop, sick, asleep, lightOn, ageTicks, at]
+      properties:
+        petId: {type: string, minLength: 1}
+        name: {type: string}
+        generation: {type: integer, minimum: 1}
+        stage: {type: string, enum: [EGG, BABY, CHILD, TEEN, ADULT, SENIOR, DEAD]}
+        breed: {type: [string, 'null'], description: Set when the pet becomes an adult.}
+        hunger: {type: integer, minimum: 0, maximum: 4}
+        happiness: {type: integer, minimum: 0, maximum: 4}
+        discipline: {type: integer, minimum: 0, maximum: 100}
+        weight: {type: integer, minimum: 5, maximum: 99}
+        poop: {type: integer, minimum: 0, maximum: 4}
+        sick: {type: boolean}
+        asleep: {type: boolean}
+        lightOn: {type: boolean}
+        ageTicks: {type: integer, minimum: 0}
+        slot: {type: integer, minimum: 0, maximum: 15, description: The pet's slot in the fleet. It is also the partition this pet uses on every topic. Absent for the first Egbert (slot 0).}
+        at: {type: string, format: date-time}

@@ -1,0 +1,37 @@
+$kind: kafka-request
+description: |-
+  Reads the care topic. Carebert addresses each pet's care to the partition of that pet's slot, so only that pet reads it. Needs the board from the first request of this folder.
+mode: consumer
+url:
+  - "{{kafka_bootstrap}}"
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+topics:
+  - name: "{{topic_prefix}}carebert.care"
+startPosition:
+  type: beginning
+stopAfter:
+  maxRecords: 5000
+  idleMs: 20000
+  maxDurationMs: 90000
+messages: ./.resources/Carebert sends care to each pet's partition.resources/messages
+scripts:
+  - type: afterConsume
+    code: |-
+      const hdr = (m, k) => { const h = (m.headers || []).find((x) => x.key === k); return h ? String(h.value) : undefined; };
+      const recs = pm.response.messages.members;
+      const live = recs.filter((m) => m.value !== null && m.value !== undefined);
+      const fleet = JSON.parse(pm.variables.get("fleet") || "{}");
+      const careFor = live.filter((m) => m.value && m.value.by === "Carebert" && fleet[m.value.petId] !== undefined);
+      pm.test("Carebert has sent care to a pet that is on the board", function () { pm.expect(careFor.length, "Carebert actions for living pets").to.be.above(0); });
+      pm.test("each of those actions is on the partition of the pet's slot", function () {
+        careFor.forEach((m) => pm.expect(m.partition, m.value.petId + " (slot " + fleet[m.value.petId] + ")").to.equal(fleet[m.value.petId]));
+      });
+order: 5000

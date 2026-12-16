@@ -1,0 +1,5 @@
+$kind: collection
+description: |-
+  Postman announces a hungry **ghost** pet on the needs topic, exactly as Egbert would, and checks that Carebert reacts.
+  Egbert then refuses the care because the ghost is not his pet. Needs the run id from folder 2.
+order: 300000

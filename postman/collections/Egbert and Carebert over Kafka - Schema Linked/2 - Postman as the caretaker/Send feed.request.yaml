@@ -1,0 +1,27 @@
+$kind: kafka-request
+description: |-
+  A valid care action: feed Egbert, credited to "Postman".
+mode: producer
+url:
+  - "{{kafka_bootstrap}}"
+acknowledgements: all
+settings:
+  secureConnection: true
+  strictSSL: false
+auth:
+  type: sasl
+  credentials:
+    mechanism: plain
+    username: "{{kafka_user}}"
+    password: "{{kafka_password}}"
+messages: ./.resources/Send feed.resources/messages
+scripts:
+  - type: beforeProduce
+    code: |-
+      pm.collectionVariables.set("run_id", Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+      if (!pm.collectionVariables.get("pet_id")) { throw new Error("pet_id is not set: run folder 1 first"); }
+  - type: afterProduce
+    code: |-
+      pm.test("feed is produced to the care topic", function () { pm.expect(pm.response.error, "error").to.equal(undefined); pm.expect(pm.response.topic).to.match(/carebert\.care$/); });
+      pm.test("the broker returns a partition and an offset", function () { pm.expect(pm.response.partition).to.be.a("number"); pm.expect(pm.response.offset).to.match(/^\d+$/); });
+order: 1000
